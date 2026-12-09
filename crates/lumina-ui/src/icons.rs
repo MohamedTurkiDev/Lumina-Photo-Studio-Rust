@@ -1,5 +1,5 @@
 use crate::tokens::Palette;
-use eframe::egui::{self, Color32, ColorImage, Context, Image, Pos2, Rect, Rounding, TextureHandle, TextureOptions, Ui, Vec2};
+use eframe::egui::{self, Color32, ColorImage, Context, Image, Pos2, Rect, Rounding, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -72,16 +72,17 @@ impl IconAtlas {
             let img = Image::new((tex.id(), Vec2::splat(15.0))).tint(tint);
             ui.add(egui::Button::image(img).rounding(Rounding::same(8.0)))
         } else {
-            ui.button(fallback)
+            ui.add(egui::Button::new(egui::RichText::new(fallback).color(tint)).rounding(Rounding::same(8.0)))
         }
     }
 
     pub fn icon_text_btn(&self, ui: &mut Ui, icon_name: &str, label: &str, tint: Color32) -> egui::Response {
+        let txt = egui::RichText::new(label).color(tint);
         if let Some(tex) = self.textures.get(icon_name) {
             let img = Image::new((tex.id(), Vec2::splat(15.0))).tint(tint);
-            ui.add(egui::Button::image_and_text(img, label).rounding(Rounding::same(9.0)))
+            ui.add(egui::Button::image_and_text(img, txt).rounding(Rounding::same(9.0)))
         } else {
-            ui.button(label)
+            ui.add(egui::Button::new(txt).rounding(Rounding::same(9.0)))
         }
     }
 
@@ -89,14 +90,23 @@ impl IconAtlas {
         let rich = egui::RichText::new(label).color(Color32::WHITE).strong();
         if let Some(tex) = self.textures.get(icon_name) {
             let img = Image::new((tex.id(), Vec2::splat(15.0))).tint(Color32::WHITE);
-            ui.add(egui::Button::image_and_text(img, rich).fill(pal.accent).rounding(Rounding::same(9.0)))
+            ui.add(
+                egui::Button::image_and_text(img, rich)
+                    .fill(pal.accent)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(9.0)),
+            )
         } else {
-            ui.add(egui::Button::new(rich).fill(pal.accent).rounding(Rounding::same(9.0)))
+            ui.add(
+                egui::Button::new(rich)
+                    .fill(pal.accent)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(9.0)),
+            )
         }
     }
 }
 
-/// Computes aspect-fill ("object-fit: cover") UVs so no photo or face is ever stretched.
 pub fn cover_uv(tex_size: Vec2, target_size: Vec2, bias_y: f32) -> Rect {
     if tex_size.x <= 0.0 || tex_size.y <= 0.0 || target_size.x <= 0.0 || target_size.y <= 0.0 {
         return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));

@@ -29,17 +29,17 @@ pub const LIGHT: Palette = Palette {
     window: Color32::from_rgb(0xF5, 0xF5, 0xF7),
     sidebar: Color32::from_rgb(0xEC, 0xEC, 0xF1),
     surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    surface_alt: Color32::from_rgb(0xE5, 0xE5, 0xEC),
-    surface_hover: Color32::from_rgb(0xD8, 0xD8, 0xE2),
-    text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
-    text_secondary: Color32::from_rgb(0x52, 0x52, 0x58),
-    text_tertiary: Color32::from_rgb(0x78, 0x78, 0x80),
-    separator: Color32::from_rgb(0xD6, 0xD6, 0xDE),
+    surface_alt: Color32::from_rgb(0xE8, 0xE8, 0xEF),
+    surface_hover: Color32::from_rgb(0xDC, 0xDC, 0xE6),
+    text: Color32::from_rgb(0x11, 0x11, 0x14),
+    text_secondary: Color32::from_rgb(0x4A, 0x4A, 0x52),
+    text_tertiary: Color32::from_rgb(0x6E, 0x6E, 0x76),
+    separator: Color32::from_rgb(0xC6, 0xC6, 0xD0),
     accent: Color32::from_rgb(0x0A, 0x74, 0xF0),
     accent_hover: Color32::from_rgb(0x08, 0x66, 0xD6),
     accent_tint: Color32::from_rgba_premultiplied(10, 116, 240, 34),
-    danger: Color32::from_rgb(0xE5, 0x34, 0x2B),
-    success: Color32::from_rgb(0x28, 0xA7, 0x45),
+    danger: Color32::from_rgb(0xD9, 0x2B, 0x24),
+    success: Color32::from_rgb(0x23, 0x99, 0x3D),
 };
 
 pub const DARK: Palette = Palette {
@@ -82,12 +82,17 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.slider_width = 130.0;
 
+    let btn_bg = if p.dark { Color32::from_rgb(0x2B, 0x2B, 0x32) } else { Color32::WHITE };
+    let btn_hover = if p.dark { Color32::from_rgb(0x38, 0x38, 0x42) } else { Color32::from_rgb(0xEA, 0xEA, 0xF2) };
+    let btn_stroke = if p.dark { Color32::from_rgb(0x3E, 0x3E, 0x48) } else { Color32::from_rgb(0xC0, 0xC0, 0xCC) };
+    let btn_hover_stroke = if p.dark { Color32::from_rgb(0x54, 0x54, 0x62) } else { Color32::from_rgb(0x9E, 0x9E, 0xAE) };
+
     let mut visuals = if p.dark { Visuals::dark() } else { Visuals::light() };
     visuals.override_text_color = Some(p.text);
     visuals.panel_fill = p.window;
     visuals.window_fill = p.surface;
     visuals.window_stroke = Stroke::new(1.0_f32, p.separator);
-    visuals.extreme_bg_color = p.surface_alt;
+    visuals.extreme_bg_color = if p.dark { Color32::from_rgb(0x18, 0x18, 0x1C) } else { Color32::WHITE };
     visuals.faint_bg_color = p.surface_alt;
     visuals.selection.bg_fill = p.accent_tint;
     visuals.selection.stroke = Stroke::new(1.5_f32, p.accent);
@@ -96,20 +101,31 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
 
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.separator);
-    visuals.widgets.inactive.bg_fill = p.surface_alt;
-    visuals.widgets.inactive.weak_bg_fill = p.surface_alt;
+
+    // Crisp native macOS/iOS button surfaces (white + 1px hairline in Light Mode)
+    visuals.widgets.inactive.bg_fill = btn_bg;
+    visuals.widgets.inactive.weak_bg_fill = btn_bg;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(0.5_f32, p.separator);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, btn_stroke);
     visuals.widgets.inactive.rounding = Rounding::same(9.0);
-    visuals.widgets.hovered.bg_fill = p.surface_hover;
-    visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
+
+    visuals.widgets.hovered.bg_fill = btn_hover;
+    visuals.widgets.hovered.weak_bg_fill = btn_hover;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.separator);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, btn_hover_stroke);
     visuals.widgets.hovered.rounding = Rounding::same(9.0);
+
     visuals.widgets.active.bg_fill = p.accent;
     visuals.widgets.active.weak_bg_fill = p.accent;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
     visuals.widgets.active.rounding = Rounding::same(9.0);
+
+    visuals.widgets.open.bg_fill = btn_hover;
+    visuals.widgets.open.weak_bg_fill = btn_hover;
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.open.rounding = Rounding::same(9.0);
 
     style.visuals = visuals;
     ctx.set_style(style);
@@ -177,16 +193,29 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, pal: Palette) -> egui::Resp
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong())
             .fill(pal.accent)
+            .stroke(Stroke::NONE)
             .rounding(Rounding::same(9.0)),
     )
 }
 
 pub fn chip_button(ui: &mut egui::Ui, text: &str, active: bool, pal: Palette) -> bool {
-    let fill = if active { pal.accent } else { pal.surface_alt };
+    let fill = if active {
+        pal.accent
+    } else if pal.dark {
+        pal.surface_alt
+    } else {
+        Color32::WHITE
+    };
+    let stroke = if active {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, if pal.dark { pal.separator } else { Color32::from_rgb(0xC0, 0xC0, 0xCC) })
+    };
     let fg = if active { Color32::WHITE } else { pal.text };
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(fg).size(12.5))
             .fill(fill)
+            .stroke(stroke)
             .rounding(Rounding::same(14.0)),
     )
     .clicked()

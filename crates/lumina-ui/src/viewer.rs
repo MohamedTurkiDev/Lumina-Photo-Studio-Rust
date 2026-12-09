@@ -387,6 +387,8 @@ impl ViewerState {
         v.widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 26);
         v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 52);
         v.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 52);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42));
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 84));
     }
 
     fn draw_top_bar(
@@ -495,7 +497,8 @@ impl ViewerState {
                             self.pan = Vec2::ZERO;
                             self.fill_mode = false;
                         }
-                        if ui.selectable_label(self.fill_mode, "Fill").on_hover_text("Toggle Fit/Fill (M)").clicked() {
+                        let fill_btn = if self.fill_mode { egui::Button::new(egui::RichText::new("Fill").color(Color32::WHITE).strong()).fill(pal.accent).stroke(Stroke::NONE) } else { egui::Button::new(egui::RichText::new("Fill").color(tint)) };
+                        if ui.add(fill_btn.rounding(Rounding::same(8.0))).on_hover_text("Toggle Fit/Fill (M)").clicked() {
                             self.fill_mode = !self.fill_mode;
                             self.zoom = 1.0;
                             self.pan = Vec2::ZERO;
