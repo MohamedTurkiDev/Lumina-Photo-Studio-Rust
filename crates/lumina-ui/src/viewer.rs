@@ -454,7 +454,7 @@ impl ViewerState {
         } else {
             pal.separator
         };
-        let pill_w = 500.0_f32.min(ui.available_width());
+        let pill_w = 560.0_f32.min(ui.available_width());
         let left_pad = ((ui.available_width() - pill_w) * 0.5).max(0.0);
         ui.horizontal(|ui| {
             ui.add_space(left_pad);

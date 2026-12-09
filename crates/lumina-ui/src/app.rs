@@ -1,5 +1,6 @@
 use crate::compare::{CompareAction, CompareState};
 use crate::creations_ui::CreationsState;
+use crate::duplicates_ui::{DuplicatesAction, DuplicatesCleanerState};
 use crate::editor_ui::{EditorAction, PhotoEditorState};
 use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
@@ -13,7 +14,7 @@ use crate::viewer::{ViewerAction, ViewerState};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use lumina_ai::{
     detect_and_save_events, find_exact_duplicates, find_similar_photos, generate_memories,
-    parse_natural_query, DuplicateGroup, MemoryCard, OfflineModelRegistry,
+    parse_natural_query, MemoryCard, OfflineModelRegistry,
 };
 use lumina_core::{
     create_verified_backup, format_bytes, reveal_in_explorer, set_as_desktop_wallpaper,
@@ -116,8 +117,7 @@ pub struct LuminaApp {
     memories: Vec<MemoryCard>,
     places: Vec<PlaceCluster>,
     creations: CreationsState,
-    dup_groups: Vec<DuplicateGroup>,
-    duplicates_open: bool,
+    duplicates: DuplicatesCleanerState,
 
     selected_ids: HashSet<i64>,
     last_clicked_row: Option<usize>,
@@ -186,8 +186,7 @@ impl LuminaApp {
             memories: Vec::new(),
             places: Vec::new(),
             creations: CreationsState::default(),
-            dup_groups: Vec::new(),
-            duplicates_open: false,
+            duplicates: DuplicatesCleanerState::new(cc.egui_ctx.clone()),
             selected_ids: HashSet::new(),
             last_clicked_row: None,
             search_query: String::new(),
@@ -436,8 +435,7 @@ impl LuminaApp {
         let mut groups = find_exact_duplicates(&all);
         let thresh = self.cfg.config.duplicate_similarity_threshold;
         groups.extend(find_similar_photos(&all, thresh));
-        self.dup_groups = groups;
-        self.duplicates_open = true;
+        self.duplicates.open_with(groups);
     }
 
     fn thumb_path_for(&self, item: &MediaItem) -> PathBuf {
@@ -495,7 +493,7 @@ impl LuminaApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.viewer.open || self.editor.open || self.compare.open || ctx.wants_keyboard_input() {
+        if self.viewer.open || self.editor.open || self.compare.open || self.duplicates.open || ctx.wants_keyboard_input() {
             return;
         }
         let mut trigger_import = false;
@@ -517,7 +515,6 @@ impl LuminaApp {
             } else if i.key_pressed(Key::Escape) {
                 self.selected_ids.clear();
                 self.shortcuts_open = false;
-                self.duplicates_open = false;
             } else if i.modifiers.ctrl && i.key_pressed(Key::Z) {
                 if let Some(lbl) = self.undo.undo() {
                     self.notify(format!("Undid: {lbl}"));
@@ -603,6 +600,14 @@ impl eframe::App for LuminaApp {
                 CompareAction::ToggleFavorite(id, fav) => self.toggle_fav_ids(vec![id], fav),
                 CompareAction::Trash(id) => self.trash_ids(vec![id]),
                 CompareAction::Close | CompareAction::None => {}
+            }
+            return;
+        }
+
+        if self.duplicates.open {
+            match self.duplicates.show(ctx, &self.icons, pal) {
+                DuplicatesAction::TrashIds(ids) => self.trash_ids(ids),
+                DuplicatesAction::Close | DuplicatesAction::None => {}
             }
             return;
         }
@@ -812,7 +817,7 @@ impl eframe::App for LuminaApp {
                         ui.add_space(pad);
                         egui::Frame::none()
                             .fill(pal.surface)
-                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .stroke(Stroke::new(1.0_f32, pal.separator))
                             .rounding(Rounding::same(16.0))
                             .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                             .show(ui, |ui| {
@@ -830,7 +835,7 @@ impl eframe::App for LuminaApp {
                                         if self.icons.icon_text_btn(ui, "favorites", "Favorite", pal.text).clicked() {
                                             do_fav = true;
                                         }
-                                        ui.menu_button("+ Add to Album ▾", |ui| {
+                                        ui.menu_button("+ Add to Album", |ui| {
                                             if self.albums.is_empty() {
                                                 ui.label("Create an album in Albums first");
                                             }
@@ -1369,7 +1374,12 @@ impl eframe::App for LuminaApp {
                             apple_card(pal).show(ui, |ui| {
                                 ui.strong("Security & Verified Backups");
                                 ui.add_space(6.0);
-                                ui.add(egui::Slider::new(&mut self.cfg.config.vault_auto_lock_minutes, 1..=30).text("Locked Folder Auto-Lock (min)"));
+                                ui.horizontal(|ui| {
+                                    ui.label("Locked Folder Auto-Lock (minutes):");
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add(egui::Slider::new(&mut self.cfg.config.vault_auto_lock_minutes, 1..=30));
+                                    });
+                                });
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
                                     if primary_button(ui, "Save Preferences", pal).clicked() {
@@ -1395,42 +1405,6 @@ impl eframe::App for LuminaApp {
                 }
             });
 
-        // Duplicates Modal
-        if self.duplicates_open {
-            let mut trash_extras: Vec<i64> = Vec::new();
-            egui::Window::new("Exact & Similar Duplicates")
-                .collapsible(false)
-                .default_width(520.0)
-                .open(&mut self.duplicates_open)
-                .show(ctx, |ui| {
-                    if self.dup_groups.is_empty() {
-                        ui.label("No exact or similar duplicates found!");
-                    } else {
-                        ui.label(format!("Found {} duplicate group(s) (best quality kept first):", self.dup_groups.len()));
-                        ui.add_space(6.0);
-                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-                            for (gi, grp) in self.dup_groups.iter().enumerate() {
-                                ui.strong(format!("Group #{} [{}] — {} items", gi + 1, grp.kind, grp.items.len()));
-                                for (idx, it) in grp.items.iter().enumerate() {
-                                    let tag = if idx == 0 { "KEEP (Best)" } else { "Duplicate" };
-                                    ui.label(format!("  [{tag}] {} ({}, Q={:.1})", it.original_filename, format_bytes(it.file_size.max(0) as u64), it.quality_score));
-                                }
-                                if ui.button("Move Extras to Trash").clicked() {
-                                    for it in grp.items.iter().skip(1) {
-                                        trash_extras.push(it.id);
-                                    }
-                                }
-                                ui.separator();
-                            }
-                        });
-                    }
-                });
-            if !trash_extras.is_empty() {
-                self.trash_ids(trash_extras);
-                self.open_duplicates_scan();
-            }
-        }
-
         // F1 Shortcuts Modal
         if self.shortcuts_open {
             egui::Window::new("Keyboard & Mouse Shortcuts (F1)")
@@ -1455,7 +1429,7 @@ impl LuminaApp {
     fn draw_virtual_photo_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: crate::tokens::Palette) {
         if self.items.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.label(egui::RichText::new("No items in this view.").color(pal.text_secondary));
+                ui.add(egui::Label::new(egui::RichText::new("No items in this view.").size(15.0).color(pal.text_secondary)).selectable(false));
             });
             return;
         }
@@ -1590,7 +1564,7 @@ impl LuminaApp {
                                 ui.close_menu();
                             }
                             if !in_trash {
-                                ui.menu_button("Add to Album ▸", |ui| {
+                                ui.menu_button("Add to Album >", |ui| {
                                     if albums_snap.is_empty() {
                                         ui.label("No albums yet");
                                     }

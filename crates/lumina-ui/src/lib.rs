@@ -1,6 +1,7 @@
 pub mod app;
 pub mod compare;
 pub mod creations_ui;
+pub mod duplicates_ui;
 pub mod editor_ui;
 pub mod icons;
 pub mod loader;

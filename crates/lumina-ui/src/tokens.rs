@@ -1,5 +1,5 @@
 use crate::icons::IconAtlas;
-use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, Visuals};
+use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rect, Rounding, Sense, Shadow, Stroke, Vec2, Visuals};
 
 pub const SIDEBAR_WIDTH: f32 = 244.0;
 pub const GRID_GAP: f32 = 8.0;
@@ -29,30 +29,30 @@ pub const LIGHT: Palette = Palette {
     window: Color32::from_rgb(0xF5, 0xF5, 0xF7),
     sidebar: Color32::from_rgb(0xEC, 0xEC, 0xF1),
     surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    surface_alt: Color32::from_rgb(0xE8, 0xE8, 0xEE),
-    surface_hover: Color32::from_rgb(0xDC, 0xDC, 0xE4),
+    surface_alt: Color32::from_rgb(0xE5, 0xE5, 0xEC),
+    surface_hover: Color32::from_rgb(0xD8, 0xD8, 0xE2),
     text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
-    text_secondary: Color32::from_rgb(0x6E, 0x6E, 0x73),
-    text_tertiary: Color32::from_rgb(0x8E, 0x8E, 0x93),
-    separator: Color32::from_rgba_premultiplied(60, 60, 67, 36),
+    text_secondary: Color32::from_rgb(0x52, 0x52, 0x58),
+    text_tertiary: Color32::from_rgb(0x78, 0x78, 0x80),
+    separator: Color32::from_rgb(0xD6, 0xD6, 0xDE),
     accent: Color32::from_rgb(0x0A, 0x74, 0xF0),
     accent_hover: Color32::from_rgb(0x08, 0x66, 0xD6),
     accent_tint: Color32::from_rgba_premultiplied(10, 116, 240, 34),
     danger: Color32::from_rgb(0xE5, 0x34, 0x2B),
-    success: Color32::from_rgb(0x2D, 0xB8, 0x4D),
+    success: Color32::from_rgb(0x28, 0xA7, 0x45),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
     window: Color32::from_rgb(0x14, 0x14, 0x16),
     sidebar: Color32::from_rgb(0x1C, 0x1C, 0x1F),
-    surface: Color32::from_rgb(0x23, 0x23, 0x27),
-    surface_alt: Color32::from_rgb(0x2C, 0x2C, 0x31),
-    surface_hover: Color32::from_rgb(0x38, 0x38, 0x3E),
+    surface: Color32::from_rgb(0x22, 0x22, 0x26),
+    surface_alt: Color32::from_rgb(0x2B, 0x2B, 0x30),
+    surface_hover: Color32::from_rgb(0x36, 0x36, 0x3D),
     text: Color32::from_rgb(0xF5, 0xF5, 0xF7),
-    text_secondary: Color32::from_rgb(0x9A, 0x9A, 0xA2),
+    text_secondary: Color32::from_rgb(0x9E, 0x9E, 0xA6),
     text_tertiary: Color32::from_rgb(0x72, 0x72, 0x7A),
-    separator: Color32::from_rgba_premultiplied(255, 255, 255, 22),
+    separator: Color32::from_rgb(0x32, 0x32, 0x39),
     accent: Color32::from_rgb(0x3D, 0x93, 0xFF),
     accent_hover: Color32::from_rgb(0x5A, 0xA4, 0xFF),
     accent_tint: Color32::from_rgba_premultiplied(61, 147, 255, 52),
@@ -80,9 +80,10 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.slider_width = 120.0;
+    style.spacing.slider_width = 130.0;
 
     let mut visuals = if p.dark { Visuals::dark() } else { Visuals::light() };
+    visuals.override_text_color = Some(p.text);
     visuals.panel_fill = p.window;
     visuals.window_fill = p.surface;
     visuals.window_stroke = Stroke::new(1.0_f32, p.separator);
@@ -98,10 +99,12 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     visuals.widgets.inactive.bg_fill = p.surface_alt;
     visuals.widgets.inactive.weak_bg_fill = p.surface_alt;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(0.5_f32, p.separator);
     visuals.widgets.inactive.rounding = Rounding::same(9.0);
     visuals.widgets.hovered.bg_fill = p.surface_hover;
     visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.separator);
     visuals.widgets.hovered.rounding = Rounding::same(9.0);
     visuals.widgets.active.bg_fill = p.accent;
     visuals.widgets.active.weak_bg_fill = p.accent;
@@ -194,5 +197,11 @@ pub fn apple_card(pal: Palette) -> egui::Frame {
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.separator))
         .rounding(Rounding::same(14.0))
-        .inner_margin(Margin::same(16.0))
+        .shadow(Shadow {
+            offset: Vec2::new(0.0, 2.0),
+            blur: 8.0,
+            spread: 0.0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark { 45 } else { 14 }),
+        })
+        .inner_margin(Margin::same(18.0))
 }
