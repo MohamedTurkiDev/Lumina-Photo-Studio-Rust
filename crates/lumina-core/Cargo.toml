@@ -7,6 +7,7 @@ edition.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+sha2 = { workspace = true }
 aes-gcm = "0.10"
 scrypt = { version = "0.11", default-features = false, features = ["std"] }
 base64 = "0.22"

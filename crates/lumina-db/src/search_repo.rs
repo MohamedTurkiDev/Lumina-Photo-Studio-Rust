@@ -142,3 +142,53 @@ impl SearchAndPlacesRepository {
         Ok(scored)
     }
 }
+#[derive(Debug, Clone)]
+pub struct PlaceCluster {
+    pub label: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub media_ids: Vec<i64>,
+}
+
+impl SearchAndPlacesRepository {
+    pub fn list_place_clusters(&self, radius_km: f64) -> DbResult<Vec<PlaceCluster>> {
+        let conn = self.db.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, gps_lat, gps_lon, COALESCE(location_label, '')
+             FROM media_items
+             WHERE is_trashed = 0 AND is_locked = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+             ORDER BY date_taken DESC",
+        )?;
+        let points: Vec<(i64, f64, f64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut clusters: Vec<PlaceCluster> = Vec::new();
+        for (id, lat, lon, loc) in points {
+            let mut placed = false;
+            for c in &mut clusters {
+                if haversine_km(c.lat, c.lon, lat, lon) <= radius_km {
+                    let n = c.media_ids.len() as f64;
+                    c.lat = (c.lat * n + lat) / (n + 1.0);
+                    c.lon = (c.lon * n + lon) / (n + 1.0);
+                    if c.label.starts_with("GPS ") && !loc.trim().is_empty() {
+                        c.label = loc.trim().to_string();
+                    }
+                    c.media_ids.push(id);
+                    placed = true;
+                    break;
+                }
+            }
+            if !placed {
+                let label = if loc.trim().is_empty() {
+                    format!("GPS {:.3}, {:.3}", lat, lon)
+                } else {
+                    loc.trim().to_string()
+                };
+                clusters.push(PlaceCluster { label, lat, lon, media_ids: vec![id] });
+            }
+        }
+        clusters.sort_by(|a, b| b.media_ids.len().cmp(&a.media_ids.len()));
+        Ok(clusters)
+    }
+}

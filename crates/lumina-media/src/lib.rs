@@ -1,11 +1,15 @@
+pub mod creations;
 pub mod editor;
 pub mod error;
 pub mod formats;
 pub mod hashing;
 pub mod importer;
 pub mod thumbnails;
+pub mod video_editor;
 
+pub use creations::{create_animated_gif, create_collage, create_highlight_video};
 pub use editor::{render_edited_image, EditRecipe, COLOR_PRESETS};
+pub use video_editor::{extract_video_frame, ffmpeg_available, trim_video};
 pub use error::{MediaError, MediaResult};
 pub use formats::{classify_extension, find_local_tool, MediaKind};
 pub use hashing::{compute_dhash, compute_quality_score, compute_sha256, hamming_distance};
@@ -75,5 +79,20 @@ mod tests {
         // Original 160x120 rotated 90 degrees -> 120x160
         assert_eq!(rendered.width(), 120);
         assert_eq!(rendered.height(), 160);
+    }
+
+    #[test]
+    fn creations_collage_and_gif_export() {
+        let dir = tempdir().unwrap();
+        let p1 = dir.path().join("a.jpg");
+        let p2 = dir.path().join("b.jpg");
+        make_test_photo(&p1, 1);
+        make_test_photo(&p2, 99);
+        let col_out = dir.path().join("collage.jpg");
+        let gif_out = dir.path().join("anim.gif");
+        create_collage(&[p1.clone(), p2.clone()], &col_out, 2, 120, 8).unwrap();
+        create_animated_gif(&[p1, p2], &gif_out, 120, 250).unwrap();
+        assert!(col_out.exists() && std::fs::metadata(&col_out).unwrap().len() > 100);
+        assert!(gif_out.exists() && std::fs::metadata(&gif_out).unwrap().len() > 100);
     }
 }

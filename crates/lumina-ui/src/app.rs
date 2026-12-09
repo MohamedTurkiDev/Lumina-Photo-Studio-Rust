@@ -1,4 +1,6 @@
 use crate::compare::{CompareAction, CompareState};
+use crate::creations_ui::CreationsState;
+use crate::places_ui::show_places_view;
 use crate::editor_ui::{EditorAction, PhotoEditorState};
 use crate::loader::ImageLoader;
 use crate::locked_ui::LockedFolderState;
@@ -9,10 +11,10 @@ use lumina_ai::{
     detect_and_save_events, find_exact_duplicates, find_similar_photos, generate_memories,
     parse_natural_query, DuplicateGroup, MemoryCard, OfflineModelRegistry,
 };
-use lumina_core::{format_bytes, reveal_in_explorer, set_as_desktop_wallpaper, ConfigManager, UndoEntry, UndoManager};
+use lumina_core::{create_verified_backup, format_bytes, reveal_in_explorer, set_as_desktop_wallpaper, ConfigManager, UndoEntry, UndoManager};
 use lumina_db::{
     run_migrations, Album, Database, EditsRepository, EventRecord, EventsAndMemoriesRepository,
-    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, SearchAndPlacesRepository, VaultRepository,
+    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, PlaceCluster, SearchAndPlacesRepository, VaultRepository,
 };
 use lumina_media::{MediaImportEngine, ThumbnailEngine};
 use std::collections::HashSet;
@@ -97,6 +99,8 @@ pub struct LuminaApp {
     people: Vec<PersonRecord>,
     events: Vec<EventRecord>,
     memories: Vec<MemoryCard>,
+    places: Vec<PlaceCluster>,
+    creations: CreationsState,
     dup_groups: Vec<DuplicateGroup>,
     duplicates_open: bool,
 
@@ -157,6 +161,8 @@ impl LuminaApp {
             people: Vec::new(),
             events: Vec::new(),
             memories: Vec::new(),
+            places: Vec::new(),
+            creations: CreationsState::default(),
             dup_groups: Vec::new(),
             duplicates_open: false,
             selected_ids: HashSet::new(),
@@ -295,6 +301,13 @@ impl LuminaApp {
             }
             NavSection::Events => {
                 self.events = self.events_repo.list_events().unwrap_or_default();
+            }
+            NavSection::Places => {
+                self.places = self.search_repo.list_place_clusters(25.0).unwrap_or_default();
+                self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+            }
+            NavSection::Creations => {
+                self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
             }
             NavSection::Memories => {
                 let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
@@ -762,10 +775,19 @@ impl eframe::App for LuminaApp {
                         ui.label(format!("Offline AI Models Found: {} / 9", self.model_count));
                         ui.label(format!("Update Repo: {}", self.cfg.config.update_repo));
                         ui.add_space(10.0);
-                        if ui.button("Save Preferences").clicked() {
-                            let _ = self.cfg.save();
-                            self.notify("Settings saved to config.json");
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Save Preferences").clicked() {
+                                let _ = self.cfg.save();
+                                self.notify("Settings saved to config.json");
+                            }
+                            if ui.button("Create Verified Backup Now").clicked() {
+                                let bdir = PathBuf::from(&self.cfg.config.backup_dir);
+                                match create_verified_backup(&self.cfg, &bdir, true) {
+                                    Ok(s) => self.notify(format!("Verified backup ({} files, {}) -> {}", s.file_count, format_bytes(s.total_bytes), s.backup_dir.display())),
+                                    Err(e) => self.notify(format!("Backup error: {e}")),
+                                }
+                            }
+                        });
                     }
                     NavSection::Albums if self.active_album.is_none() => {
                         ui.horizontal(|ui| {
@@ -848,6 +870,14 @@ impl eframe::App for LuminaApp {
                             }
                         }
                     }
+                    NavSection::Places => {
+                        if let Some(ids) = show_places_view(ui, &self.places, pal) {
+                            let set: HashSet<i64> = ids.into_iter().collect();
+                            self.items.retain(|m| set.contains(&m.id));
+                            self.section = NavSection::Photos;
+                        }
+                    }
+                    NavSection::Creations => self.creations.show(ui, &self.items, pal),
                     NavSection::Locked => self.locked.show(ui, ctx, pal),
                     _ => self.draw_virtual_photo_grid(ui, ctx, pal),
                 }

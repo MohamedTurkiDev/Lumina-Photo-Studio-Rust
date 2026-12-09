@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod config;
 pub mod error;
 pub mod undo;
@@ -5,6 +6,7 @@ pub mod updater;
 pub mod vault;
 pub mod win_utils;
 
+pub use backup::{create_verified_backup, verify_backup_dir, BackupManifest, BackupSummary};
 pub use config::{get_default_data_dir, AppConfig, ConfigManager};
 pub use error::{LuminaError, Result};
 pub use undo::{UndoEntry, UndoManager};
@@ -81,5 +83,16 @@ mod tests {
         vault.lock();
         assert!(vault.unlock("newpass456").unwrap());
         assert_eq!(vault.decrypt_blob(&blob, b"file:uid1").unwrap(), b"private photo bytes");
+    }
+
+    #[test]
+    fn backup_creates_and_verifies_sha256_manifest() {
+        let dir = tempdir().unwrap();
+        let mgr = ConfigManager::new(Some(dir.path().join("data"))).unwrap();
+        mgr.save().unwrap();
+        let out = tempdir().unwrap();
+        let summary = create_verified_backup(&mgr, out.path(), false).unwrap();
+        assert!(summary.file_count >= 1);
+        assert_eq!(verify_backup_dir(&summary.backup_dir).unwrap(), summary.file_count);
     }
 }

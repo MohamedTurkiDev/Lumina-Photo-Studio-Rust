@@ -15,7 +15,7 @@ pub use events_repo::{EventRecord, EventsAndMemoriesRepository};
 pub use media_repo::{Album, LibraryScope, MediaItem, MediaRepository, NewMediaItem, WatchedFolder};
 pub use migrations::run_migrations;
 pub use people_repo::{decode_vec_f32, encode_vec_f32, PeopleRepository, PersonRecord};
-pub use search_repo::{cosine_similarity, haversine_km, SearchAndPlacesRepository};
+pub use search_repo::{cosine_similarity, haversine_km, PlaceCluster, SearchAndPlacesRepository};
 pub use vault_repo::{VaultItemRow, VaultRepository};
 
 #[cfg(test)]
