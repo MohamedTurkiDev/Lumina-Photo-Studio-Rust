@@ -806,7 +806,10 @@ impl eframe::App for LuminaApp {
                 .exact_height(46.0)
                 .frame(egui::Frame::none().fill(pal.window).inner_margin(egui::Margin::symmetric(20.0, 4.0)))
                 .show(ctx, |ui| {
-                    ui.vertical_centered(|ui| {
+                    let est_w = 520.0_f32.min(ui.available_width());
+                    let pad = ((ui.available_width() - est_w) * 0.5).max(0.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
                         egui::Frame::none()
                             .fill(pal.surface)
                             .stroke(Stroke::new(1.0_f32, pal.accent))
@@ -1057,6 +1060,7 @@ impl eframe::App for LuminaApp {
                                     let albums_list = self.albums.clone();
                                     for (i, alb) in albums_list.iter().enumerate() {
                                         apple_card(pal).show(ui, |ui| {
+                                            ui.vertical(|ui| {
                                             ui.set_width(190.0);
                                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(190.0, 120.0), Sense::click());
                                             ui.painter().rect_filled(rect, Rounding::same(10.0), pal.surface_alt);
@@ -1093,6 +1097,7 @@ impl eframe::App for LuminaApp {
                                                 });
                                             });
                                             ui.label(egui::RichText::new(format!("{} items", alb.item_count)).small().color(pal.text_secondary));
+                                            });
                                         });
                                         if (i + 1) % cols == 0 {
                                             ui.end_row();
@@ -1243,6 +1248,7 @@ impl eframe::App for LuminaApp {
                                 egui::Grid::new("memories_hero_grid").spacing(Vec2::splat(16.0)).show(ui, |ui| {
                                     for (i, m) in mem_list.iter().enumerate() {
                                         apple_card(pal).show(ui, |ui| {
+                                            ui.vertical(|ui| {
                                             ui.set_width(280.0);
                                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(280.0, 170.0), Sense::click());
                                             ui.painter().rect_filled(rect, Rounding::same(10.0), pal.surface_alt);
@@ -1275,6 +1281,7 @@ impl eframe::App for LuminaApp {
                                                         play_mem = Some(m.media_ids.clone());
                                                     }
                                                 });
+                                            });
                                             });
                                         });
                                         if (i + 1) % cols == 0 {

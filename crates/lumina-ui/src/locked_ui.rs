@@ -1,4 +1,4 @@
-use crate::tokens::Palette;
+use crate::tokens::{apple_card, primary_button, Palette};
 use eframe::egui::{self, Color32, ColorImage, Context, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Vec2};
 use lumina_core::{format_bytes, LockedVaultEngine};
 use lumina_db::VaultRepository;
@@ -193,8 +193,14 @@ impl LockedFolderState {
 
     pub fn show(&mut self, ui: &mut egui::Ui, ctx: &Context, pal: Palette) {
         if !self.vault.is_unlocked() {
-            ui.add_space(36.0);
-            ui.vertical_centered(|ui| {
+            ui.add_space(48.0);
+            let card_w = 400.0_f32.min(ui.available_width() - 32.0);
+            let pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                apple_card(pal).show(ui, |ui| {
+                    ui.set_width(card_w);
+                    ui.vertical_centered(|ui| {
                 let init = self.vault.is_initialized();
                 ui.heading(if init { "Unlock Locked Folder" } else { "Set Up Locked Folder (AES-256-GCM)" });
                 ui.add_space(6.0);
@@ -207,7 +213,7 @@ impl LockedFolderState {
                 }
                 ui.add_space(10.0);
                 let btn_txt = if init { "Unlock" } else { "Create Vault" };
-                if ui.button(btn_txt).clicked() {
+                if primary_button(ui, btn_txt, pal).clicked() {
                     if !init {
                         if self.pass_input != self.pass_confirm {
                             self.status_msg = "Passwords do not match.".into();
@@ -235,6 +241,8 @@ impl LockedFolderState {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(&self.status_msg).color(pal.accent));
                 }
+                    });
+                });
             });
             return;
         }

@@ -42,21 +42,31 @@ impl PlacesMapState {
             .name("lumina-map-tiles".into())
             .spawn(move || {
                 while let Ok(key) = req_rx.recv() {
-                    let style = if key.dark { "dark_all" } else { "rastertiles/voyager" };
-                    let cache_name = format!("{}_{}_{}_{}.png", if key.dark { "d" } else { "l" }, key.z, key.x, key.y);
+                    let cache_name = format!("v2_{}_{}_{}_{}.tile", if key.dark { "d" } else { "l" }, key.z, key.x, key.y);
                     let cache_file = cache_dir.join(cache_name);
 
                     let bytes_opt = if cache_file.is_file() {
                         std::fs::read(&cache_file).ok()
                     } else {
-                        let path = format!("/{style}/{}/{}/{}.png", key.z, key.x, key.y);
-                        match https_get_bytes("a.basemaps.cartocdn.com", &path, "LuminaPhotoStudio/1.5.1") {
-                            Ok(b) if b.len() > 200 => {
-                                let _ = std::fs::write(&cache_file, &b);
-                                Some(b)
-                            }
-                            _ => None,
+                        // Esri ArcGIS uses /{z}/{y}/{x} and requires zero API key
+                        let esri_path = if key.dark {
+                            format!("/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
+                        } else {
+                            format!("/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
+                        };
+                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.5.1")
+                            .ok()
+                            .filter(|b| b.len() > 200)
+                            .or_else(|| {
+                                let osm_path = format!("/{}/{}/{}.png", key.z, key.x, key.y);
+                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.5.1")
+                                    .ok()
+                                    .filter(|b| b.len() > 200)
+                            });
+                        if let Some(ref b) = fetched {
+                            let _ = std::fs::write(&cache_file, b);
                         }
+                        fetched
                     };
 
                     if let Some(bytes) = bytes_opt {
