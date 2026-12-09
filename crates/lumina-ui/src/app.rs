@@ -1,11 +1,12 @@
 use crate::compare::{CompareAction, CompareState};
 use crate::creations_ui::CreationsState;
 use crate::editor_ui::{EditorAction, PhotoEditorState};
+use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
 use crate::locked_ui::LockedFolderState;
-use crate::places_ui::show_places_view;
+use crate::places_ui::PlacesMapState;
 use crate::tokens::{
-    apple_card, apply_palette, chip_button, primary_button, sidebar_row, DARK, FOOTER_HEIGHT,
+    apple_card, apply_palette, chip_button, load_native_windows_font, primary_button, sidebar_row, DARK, FOOTER_HEIGHT,
     GRID_GAP, LIGHT, SIDEBAR_WIDTH,
 };
 use crate::viewer::{ViewerAction, ViewerState};
@@ -96,7 +97,9 @@ pub struct LuminaApp {
     people_repo: PeopleRepository,
     search_repo: SearchAndPlacesRepository,
     events_repo: EventsAndMemoriesRepository,
+    icons: IconAtlas,
     loader: ImageLoader,
+    places_map: PlacesMapState,
     undo: UndoManager,
 
     section: NavSection,
@@ -148,6 +151,7 @@ impl LuminaApp {
         let events_repo = EventsAndMemoriesRepository::new(db.clone());
         let vault_repo = VaultRepository::new(db);
 
+        load_native_windows_font(&cc.egui_ctx);
         let dark_mode = cfg.config.theme != "light";
         apply_palette(&cc.egui_ctx, if dark_mode { DARK } else { LIGHT });
 
@@ -156,6 +160,7 @@ impl LuminaApp {
         let granularity = cfg.config.default_view_mode.clone();
         let model_count = OfflineModelRegistry::new(vec![cfg.models_dir.clone()]).list_available().len();
         let vault_dir = cfg.vault_dir.clone();
+        let map_cache_dir = cfg.data_dir.join("cache").join("map_tiles");
 
         let mut app = Self {
             cfg,
@@ -164,7 +169,9 @@ impl LuminaApp {
             people_repo,
             search_repo,
             events_repo,
+            icons: IconAtlas::load(&cc.egui_ctx),
             loader: ImageLoader::new(cc.egui_ctx.clone(), 500),
+            places_map: PlacesMapState::new(cc.egui_ctx.clone(), map_cache_dir),
             undo: UndoManager::default(),
             section: NavSection::Photos,
             active_album: None,
@@ -494,6 +501,8 @@ impl LuminaApp {
         let mut trigger_import = false;
         let mut trigger_compare = false;
         let mut trigger_edit = false;
+        let mut trigger_slideshow = false;
+        let mut trigger_open = false;
         ctx.input(|i| {
             if i.key_pressed(Key::F1) {
                 self.shortcuts_open = !self.shortcuts_open;
@@ -518,11 +527,9 @@ impl LuminaApp {
                 self.section = NavSection::Search;
                 self.reload_current_section();
             } else if i.key_pressed(Key::F5) && !self.items.is_empty() {
-                let start = self.last_clicked_row.unwrap_or(0).min(self.items.len() - 1);
-                self.viewer.open_at(start, true, ctx);
+                trigger_slideshow = true;
             } else if i.key_pressed(Key::Enter) && !self.items.is_empty() {
-                let start = self.last_clicked_row.unwrap_or(0).min(self.items.len() - 1);
-                self.viewer.open_at(start, false, ctx);
+                trigger_open = true;
             } else if i.key_pressed(Key::Delete) && !self.selected_ids.is_empty() {
                 let ids: Vec<i64> = self.selected_ids.iter().copied().collect();
                 self.trash_ids(ids);
@@ -536,6 +543,14 @@ impl LuminaApp {
         });
         if trigger_import {
             self.start_import_folder(ctx);
+        }
+        if trigger_slideshow && !self.items.is_empty() {
+            let start = self.last_clicked_row.unwrap_or(0).min(self.items.len() - 1);
+            self.viewer.open_at(start, true, ctx);
+        }
+        if trigger_open && !self.items.is_empty() {
+            let start = self.last_clicked_row.unwrap_or(0).min(self.items.len() - 1);
+            self.viewer.open_at(start, false, ctx);
         }
         if trigger_compare {
             let sel: Vec<MediaItem> = self.items.iter().filter(|m| self.selected_ids.contains(&m.id)).cloned().collect();
@@ -633,7 +648,8 @@ impl eframe::App for LuminaApp {
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(12.0, 14.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("◉").size(18.0).color(pal.accent));
+                    let (lrect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    if !self.icons.paint(ui, "photos", lrect, pal.accent) { ui.painter().circle_filled(lrect.center(), 8.0, pal.accent); }
                     ui.label(egui::RichText::new("Lumina").size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(egui::RichText::new("Studio").small().color(pal.text_tertiary));
@@ -642,36 +658,36 @@ impl eframe::App for LuminaApp {
                 ui.add_space(12.0);
 
                 let nav_groups: &[(&str, &[(NavSection, &str, &str)])] = &[
-                    ("", &[(NavSection::Search, "⌕", "Search")]),
+                    ("", &[(NavSection::Search, "search", "Search")]),
                     (
                         "LIBRARY",
                         &[
-                            (NavSection::Photos, "▦", "Photos"),
-                            (NavSection::Videos, "▶", "Videos"),
-                            (NavSection::Recent, "◷", "Recently Added"),
+                            (NavSection::Photos, "photos", "Photos"),
+                            (NavSection::Videos, "videos", "Videos"),
+                            (NavSection::Recent, "recent", "Recently Added"),
                         ],
                     ),
                     (
                         "COLLECTIONS",
                         &[
-                            (NavSection::Albums, "❐", "Albums"),
-                            (NavSection::Favorites, "♥", "Favorites"),
-                            (NavSection::Archive, "▣", "Archive"),
-                            (NavSection::Trash, "⌫", "Trash"),
+                            (NavSection::Albums, "albums", "Albums"),
+                            (NavSection::Favorites, "favorites", "Favorites"),
+                            (NavSection::Archive, "archive", "Archive"),
+                            (NavSection::Trash, "trash", "Trash"),
                         ],
                     ),
                     (
                         "DISCOVER",
                         &[
-                            (NavSection::People, "☺", "People & Pets"),
-                            (NavSection::Places, "⌖", "Places"),
-                            (NavSection::Events, "★", "Events"),
-                            (NavSection::Memories, "✦", "Memories"),
-                            (NavSection::Documents, "▤", "Documents"),
+                            (NavSection::People, "people", "People & Pets"),
+                            (NavSection::Places, "places", "Places"),
+                            (NavSection::Events, "events", "Events"),
+                            (NavSection::Memories, "memories", "Memories"),
+                            (NavSection::Documents, "documents", "Documents"),
                         ],
                     ),
-                    ("CREATE", &[(NavSection::Creations, "❖", "Creations")]),
-                    ("PRIVATE", &[(NavSection::Locked, "🔒", "Locked Folder")]),
+                    ("CREATE", &[(NavSection::Creations, "creations", "Creations")]),
+                    ("PRIVATE", &[(NavSection::Locked, "locked", "Locked Folder")]),
                 ];
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -687,7 +703,7 @@ impl eframe::App for LuminaApp {
                             } else {
                                 None
                             };
-                            if sidebar_row(ui, ico, lbl, badge, self.section == sec, pal) {
+                            if sidebar_row(ui, &self.icons, ico, lbl, badge, self.section == sec, pal) {
                                 self.section = sec;
                                 self.active_album = None;
                                 self.active_person = None;
@@ -699,7 +715,7 @@ impl eframe::App for LuminaApp {
                     ui.add_space(14.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    if sidebar_row(ui, "⚙", "Settings", None, self.section == NavSection::Settings, pal) {
+                    if sidebar_row(ui, &self.icons, "settings", "Settings", None, self.section == NavSection::Settings, pal) {
                         self.section = NavSection::Settings;
                     }
                 });
@@ -741,7 +757,7 @@ impl eframe::App for LuminaApp {
                             0.0
                         };
                         ui.add_sized([120.0, 16.0], egui::ProgressBar::new(frac).show_percentage());
-                        if ui.button("✕ Cancel").clicked() {
+                        if ui.button("Cancel").clicked() {
                             task.cancel.store(true, Ordering::Relaxed);
                         }
                     } else if let Some((msg, t)) = &self.toast {
@@ -759,7 +775,7 @@ impl eframe::App for LuminaApp {
                         if ui.add(egui::Slider::new(&mut self.thumb_size, 110.0..=320.0).show_value(false)).changed() {
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
-                        if ui.button("−").clicked() {
+                        if ui.button("-").clicked() {
                             self.thumb_size = (self.thumb_size - 24.0).max(110.0);
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
@@ -767,7 +783,7 @@ impl eframe::App for LuminaApp {
                         if ui.button("?").on_hover_text("Shortcuts (F1)").clicked() {
                             self.shortcuts_open = !self.shortcuts_open;
                         }
-                        if ui.button("▶ Slideshow").on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
+                        if ui.button("Slideshow").on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
                             self.viewer.open_at(0, true, ctx);
                         }
                     });
@@ -808,7 +824,7 @@ impl eframe::App for LuminaApp {
                                             do_perm_delete = true;
                                         }
                                     } else {
-                                        if ui.button("♥ Favorite").clicked() {
+                                        if ui.button("Favorite").clicked() {
                                             do_fav = true;
                                         }
                                         ui.menu_button("+ Add to Album ▾", |ui| {
@@ -893,19 +909,19 @@ impl eframe::App for LuminaApp {
                 // Clean Context-Aware Apple Header
                 ui.horizontal(|ui| {
                     if self.active_album.is_some() {
-                        if ui.button("← Albums").clicked() {
+                        if ui.button("< Albums").clicked() {
                             self.active_album = None;
                             self.reload_current_section();
                         }
                         ui.add_space(6.0);
                     } else if self.active_person.is_some() {
-                        if ui.button("← People").clicked() {
+                        if ui.button("< People").clicked() {
                             self.active_person = None;
                             self.reload_current_section();
                         }
                         ui.add_space(6.0);
                     } else if self.active_place_label.is_some() {
-                        if ui.button("← Places").clicked() {
+                        if ui.button("< Places").clicked() {
                             self.active_place_label = None;
                             self.section = NavSection::Places;
                             self.reload_current_section();
@@ -931,7 +947,7 @@ impl eframe::App for LuminaApp {
                         if ui.button("Duplicates").clicked() {
                             self.open_duplicates_scan();
                         }
-                        if ui.button(if self.dark_mode { "☀ Light" } else { "☾ Dark" }).clicked() {
+                        if ui.button(if self.dark_mode { "Light Mode" } else { "Dark Mode" }).clicked() {
                             self.dark_mode = !self.dark_mode;
                             self.cfg.config.theme = if self.dark_mode { "dark" } else { "light" }.into();
                             let _ = self.cfg.save();
@@ -965,7 +981,7 @@ impl eframe::App for LuminaApp {
                                 if resp.changed() {
                                     self.run_search();
                                 }
-                                if !self.search_query.is_empty() && ui.button("✕ Clear").clicked() {
+                                if !self.search_query.is_empty() && ui.button("Clear").clicked() {
                                     self.search_query.clear();
                                     self.run_search();
                                 }
@@ -1048,7 +1064,7 @@ impl eframe::App for LuminaApp {
                                                 if let Ok(Some(cm)) = self.media_repo.get_media_by_id(cid) {
                                                     let tp = cm.thumb_relpath.as_deref().map(|r| self.cfg.thumb_cache_dir.join(r)).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&cm.file_path));
                                                     if let Some(tex) = self.loader.get_or_request_thumb(cm.id, tp) {
-                                                        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                                                        let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
                                                         egui::Image::new((tex.id(), rect.size()))
                                                             .uv(uv)
                                                             .rounding(Rounding::same(10.0))
@@ -1059,7 +1075,7 @@ impl eframe::App for LuminaApp {
                                                 ui.painter().text(
                                                     rect.center(),
                                                     egui::Align2::CENTER_CENTER,
-                                                    "❐",
+                                                    "A",
                                                     egui::FontId::proportional(28.0),
                                                     pal.text_tertiary,
                                                 );
@@ -1071,7 +1087,7 @@ impl eframe::App for LuminaApp {
                                             ui.horizontal(|ui| {
                                                 ui.strong(&alb.name);
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                    if ui.small_button("✕").on_hover_text("Delete album").clicked() {
+                                                    if ui.small_button("X").on_hover_text("Delete album").clicked() {
                                                         del_alb = Some(alb.id);
                                                     }
                                                 });
@@ -1117,7 +1133,7 @@ impl eframe::App for LuminaApp {
                                                 let cp = self.cfg.face_cache_dir.join(rel);
                                                 let key = -(1_000_000 + p.id);
                                                 if let Some(tex) = self.loader.get_or_request_sized(key, cp, 220) {
-                                                    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                                                    let uv = cover_uv(tex.size_vec2(), rect.size(), 0.35);
                                                     egui::Image::new((tex.id(), rect.size()))
                                                         .uv(uv)
                                                         .rounding(Rounding::same(sz * 0.5))
@@ -1129,7 +1145,7 @@ impl eframe::App for LuminaApp {
                                                 ui.painter().text(
                                                     rect.center(),
                                                     egui::Align2::CENTER_CENTER,
-                                                    if p.entity_type == "pet" { "🐾" } else { "☺" },
+                                                    if p.entity_type == "pet" { "Pet" } else { "P" },
                                                     egui::FontId::proportional(28.0),
                                                     pal.text_tertiary,
                                                 );
@@ -1181,7 +1197,7 @@ impl eframe::App for LuminaApp {
                     }
 
                     NavSection::Events => {
-                        if primary_button(ui, "✦ Detect Events from Library", pal).clicked() {
+                        if primary_button(ui, "Detect Events from Library", pal).clicked() {
                             let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
                             let found = detect_and_save_events(&all, &self.events_repo);
                             self.notify(format!("Detected {} event cluster(s)", found.len()));
@@ -1221,23 +1237,51 @@ impl eframe::App for LuminaApp {
                             ui.label(egui::RichText::new("Import more photos to generate Memories.").color(pal.text_secondary));
                         } else {
                             let mut play_mem: Option<Vec<i64>> = None;
+                            let mem_list = self.memories.clone();
+                            let cols = ((ui.available_width() / 310.0).floor() as usize).max(1);
                             egui::ScrollArea::vertical().show(ui, |ui| {
-                                for m in &self.memories {
-                                    apple_card(pal).show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(egui::RichText::new(&m.title).size(16.0).strong());
-                                                ui.label(egui::RichText::new(&m.subtitle).color(pal.text_secondary));
-                                            });
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if primary_button(ui, "▶ Play Memory", pal).clicked() {
-                                                    play_mem = Some(m.media_ids.clone());
+                                egui::Grid::new("memories_hero_grid").spacing(Vec2::splat(16.0)).show(ui, |ui| {
+                                    for (i, m) in mem_list.iter().enumerate() {
+                                        apple_card(pal).show(ui, |ui| {
+                                            ui.set_width(280.0);
+                                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(280.0, 170.0), Sense::click());
+                                            ui.painter().rect_filled(rect, Rounding::same(10.0), pal.surface_alt);
+                                            if let Some(cid) = m.cover_media_id {
+                                                if let Ok(Some(cm)) = self.media_repo.get_media_by_id(cid) {
+                                                    let tp = cm.thumb_relpath.as_deref()
+                                                        .map(|r| self.cfg.thumb_cache_dir.join(r))
+                                                        .filter(|p| p.exists())
+                                                        .unwrap_or_else(|| PathBuf::from(&cm.file_path));
+                                                    if let Some(tex) = self.loader.get_or_request_thumb(cm.id, tp) {
+                                                        let uv = cover_uv(tex.size_vec2(), rect.size(), 0.4);
+                                                        egui::Image::new((tex.id(), rect.size()))
+                                                            .uv(uv)
+                                                            .rounding(Rounding::same(10.0))
+                                                            .paint_at(ui, rect);
+                                                    }
                                                 }
+                                            }
+                                            if resp.clicked() {
+                                                play_mem = Some(m.media_ids.clone());
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(egui::RichText::new(&m.title).size(15.5).strong());
+                                                    ui.label(egui::RichText::new(&m.subtitle).small().color(pal.text_secondary));
+                                                });
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if primary_button(ui, "Play", pal).clicked() {
+                                                        play_mem = Some(m.media_ids.clone());
+                                                    }
+                                                });
                                             });
                                         });
-                                    });
-                                    ui.add_space(10.0);
-                                }
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
                             });
                             if let Some(ids) = play_mem {
                                 let id_set: HashSet<i64> = ids.into_iter().collect();
@@ -1250,14 +1294,8 @@ impl eframe::App for LuminaApp {
                     }
 
                     NavSection::Places => {
-                        if let Some(ids) = show_places_view(ui, &self.places, pal) {
+                        if let Some((label, ids)) = self.places_map.show(ui, ctx, &self.places, pal) {
                             let set: HashSet<i64> = ids.into_iter().collect();
-                            let label = self
-                                .places
-                                .iter()
-                                .find(|c| c.media_ids.first().map(|id| set.contains(id)).unwrap_or(false))
-                                .map(|c| c.label.clone())
-                                .unwrap_or_else(|| "Selected Location".into());
                             self.items.retain(|m| set.contains(&m.id));
                             self.active_place_label = Some(label);
                             self.section = NavSection::Photos;
@@ -1270,13 +1308,15 @@ impl eframe::App for LuminaApp {
                         } else {
                             self.items.clone()
                         };
-                        self.creations.show(ui, &pool, pal);
+                        let from_sel = !self.selected_ids.is_empty();
+                        self.creations.show(ui, &pool, from_sel, pal);
                     }
 
                     NavSection::Locked => self.locked.show(ui, ctx, pal),
 
                     NavSection::Settings => {
                         egui::ScrollArea::vertical().show(ui, |ui| {
+                            ui.set_max_width(760.0);
                             apple_card(pal).show(ui, |ui| {
                                 ui.strong("Appearance & Viewer");
                                 ui.add_space(6.0);

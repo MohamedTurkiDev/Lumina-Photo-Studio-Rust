@@ -1,3 +1,4 @@
+use crate::icons::cover_uv;
 use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
@@ -124,7 +125,6 @@ impl ViewerState {
             self.pan = Vec2::ZERO;
         }
 
-        // Request full-res + ensure current thumb is cached as instant zero-flash fallback
         let fallback_thumb_path = item
             .thumb_relpath
             .as_deref()
@@ -151,6 +151,8 @@ impl ViewerState {
             self.last_mouse_move = Instant::now();
         }
 
+        // CRITICAL: Never call ctx.send_viewport_cmd() inside ctx.input() (causes RwLock deadlock!)
+        let mut req_fullscreen: Option<bool> = None;
         if !typing {
             ctx.input(|i| {
                 if i.key_pressed(Key::ArrowRight) && items.len() > 1 {
@@ -168,18 +170,18 @@ impl ViewerState {
                         self.diaporama_active = false;
                     }
                     if self.fullscreen {
-                        self.set_fullscreen(false, ctx);
+                        req_fullscreen = Some(false);
                     } else {
                         self.open = false;
                         action = ViewerAction::Close;
                     }
                 } else if i.key_pressed(Key::F11) || (i.key_pressed(Key::F) && !i.modifiers.ctrl) {
-                    self.set_fullscreen(!self.fullscreen, ctx);
+                    req_fullscreen = Some(!self.fullscreen);
                 } else if i.key_pressed(Key::F5) || i.key_pressed(Key::Space) {
                     self.diaporama_active = !self.diaporama_active;
                     self.last_slide_tick = Instant::now();
                     if self.diaporama_active && !self.fullscreen {
-                        self.set_fullscreen(true, ctx);
+                        req_fullscreen = Some(true);
                     }
                 } else if i.key_pressed(Key::I) && !i.modifiers.ctrl {
                     self.inspector_open = !self.inspector_open;
@@ -202,6 +204,9 @@ impl ViewerState {
                 }
             });
         }
+        if let Some(on) = req_fullscreen {
+            self.set_fullscreen(on, ctx);
+        }
 
         let screen = ctx.screen_rect();
         let hover_top = pointer.map(|p| p.y <= screen.top() + 72.0).unwrap_or(false);
@@ -220,7 +225,7 @@ impl ViewerState {
                         ui.heading("Photo Info");
                         ui.add_space(6.0);
                         let dims = match (item.width, item.height) {
-                            (Some(w), Some(h)) => format!("{w} × {h}"),
+                            (Some(w), Some(h)) => format!("{w} x {h}"),
                             _ => "Unknown".into(),
                         };
                         let cam = [item.camera_make.as_deref().unwrap_or(""), item.camera_model.as_deref().unwrap_or("")]
@@ -232,7 +237,7 @@ impl ViewerState {
                         ui.label(format!("Size: {}", format_bytes(item.file_size.max(0) as u64)));
                         ui.label(format!("Taken: {}", item.date_taken));
                         ui.label(format!("Camera: {}", if cam.is_empty() { "Unknown" } else { &cam }));
-                        ui.label(format!("Quality Score: {:.1}", item.quality_score));
+                        ui.label(format!("Quality: {:.1}", item.quality_score));
                         ui.add_space(8.0);
                         ui.separator();
                         ui.add_space(6.0);
@@ -262,7 +267,6 @@ impl ViewerState {
                 });
         }
 
-        // Docked Top Bar & Bottom Bar + Filmstrip in Windowed Mode
         if !self.fullscreen {
             egui::TopBottomPanel::top("viewer_top")
                 .exact_height(52.0)
@@ -275,15 +279,12 @@ impl ViewerState {
                 .exact_height(106.0)
                 .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 6.0)))
                 .show(ctx, |ui| {
-                    ui.vertical_centered(|ui| {
-                        self.draw_centered_pill(ui, items.len(), ctx, pal, false);
-                        ui.add_space(4.0);
-                        self.draw_filmstrip(ui, items, loader, thumb_cache_dir, pal);
-                    });
+                    self.draw_centered_pill(ui, items.len(), ctx, pal, false);
+                    ui.add_space(6.0);
+                    self.draw_filmstrip(ui, items, loader, thumb_cache_dir, pal);
                 });
         }
 
-        // Edge-to-Edge Main Canvas
         let bg = if self.fullscreen { Color32::BLACK } else { pal.window };
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(bg))
@@ -306,7 +307,6 @@ impl ViewerState {
                     }
                 }
 
-                // Instant display: use full-res when ready, else cached thumbnail immediately (ZERO black flash!)
                 let active_tex = loader
                     .full_texture
                     .as_ref()
@@ -322,13 +322,12 @@ impl ViewerState {
                     } * self.zoom;
                     let draw_size = ts * scale;
                     let draw_rect = Rect::from_center_size(rect.center() + self.pan, draw_size);
-                    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                     ui.painter().image(tex.id(), draw_rect, uv, Color32::WHITE);
                 } else {
                     ui.centered_and_justified(|ui| ui.spinner());
                 }
 
-                // Fullscreen Dark-Glass Floating Overlays (high contrast in both Light & Dark Mode)
                 if self.fullscreen && show_top {
                     let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 54.0));
                     ui.painter().rect_filled(top_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 224));
@@ -338,7 +337,7 @@ impl ViewerState {
                 }
 
                 if self.fullscreen && show_bottom {
-                    let bot_h = 112.0;
+                    let bot_h = 114.0;
                     let bot_rect = Rect::from_min_size(
                         Pos2::new(rect.left(), rect.bottom() - bot_h),
                         Vec2::new(rect.width(), bot_h),
@@ -346,18 +345,15 @@ impl ViewerState {
                     ui.painter().rect_filled(bot_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 228));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bot_rect.shrink2(Vec2::new(16.0, 8.0))));
                     Self::apply_dark_glass_visuals(&mut child);
-                    child.vertical_centered(|ui| {
-                        self.draw_centered_pill(ui, items.len(), ctx, pal, true);
-                        ui.add_space(6.0);
-                        self.draw_filmstrip(ui, items, loader, thumb_cache_dir, pal);
-                    });
+                    self.draw_centered_pill(&mut child, items.len(), ctx, pal, true);
+                    child.add_space(6.0);
+                    self.draw_filmstrip(&mut child, items, loader, thumb_cache_dir, pal);
                 }
 
-                // Floating Edge Arrows
                 if items.len() > 1 && (!self.fullscreen || recently_moved) {
                     let left_btn = Rect::from_center_size(Pos2::new(rect.left() + 34.0, rect.center().y), Vec2::new(42.0, 68.0));
                     let right_btn = Rect::from_center_size(Pos2::new(rect.right() - 34.0, rect.center().y), Vec2::new(42.0, 68.0));
-                    for (r, glyph, step) in [(left_btn, "‹", -1isize), (right_btn, "›", 1isize)] {
+                    for (r, glyph, step) in [(left_btn, "<", -1isize), (right_btn, ">", 1isize)] {
                         let bresp = ui.allocate_rect(r, Sense::click());
                         let fill = if bresp.hovered() {
                             Color32::from_rgba_unmultiplied(24, 24, 30, 230)
@@ -369,7 +365,7 @@ impl ViewerState {
                             r.center(),
                             egui::Align2::CENTER_CENTER,
                             glyph,
-                            egui::FontId::proportional(28.0),
+                            egui::FontId::proportional(24.0),
                             Color32::WHITE,
                         );
                         if bresp.clicked() {
@@ -403,7 +399,7 @@ impl ViewerState {
         dark_glass: bool,
     ) {
         ui.horizontal_centered(|ui| {
-            if ui.button("← Back").clicked() {
+            if ui.button("< Back").clicked() {
                 if self.fullscreen {
                     self.set_fullscreen(false, ctx);
                 } else {
@@ -414,7 +410,7 @@ impl ViewerState {
             ui.add_space(10.0);
             ui.strong(&item.original_filename);
             let sub_col = if dark_glass { Color32::from_gray(200) } else { pal.text_secondary };
-            ui.label(egui::RichText::new(format!("{}  ·  {} of {}", item.date_taken, self.index + 1, total)).color(sub_col));
+            ui.label(egui::RichText::new(format!("{}  |  {} of {}", item.date_taken, self.index + 1, total)).color(sub_col));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.fullscreen {
@@ -427,8 +423,8 @@ impl ViewerState {
                 if !self.fullscreen && item.media_type == "photo" && ui.button("Edit (E)").clicked() {
                     *action = ViewerAction::OpenEditor(item.id);
                 }
-                let fav_lbl = if item.is_favorite { "♥ Favorited" } else { "♡ Favorite" };
-                if ui.button(fav_lbl).clicked() {
+                let fav_lbl = if item.is_favorite { "Favorited" } else { "Favorite" };
+                if ui.selectable_label(item.is_favorite, fav_lbl).clicked() {
                     *action = ViewerAction::ToggleFavorite(item.id, !item.is_favorite);
                 }
             });
@@ -453,54 +449,59 @@ impl ViewerState {
         } else {
             pal.separator
         };
-        egui::Frame::none()
-            .fill(pill_bg)
-            .stroke(Stroke::new(1.0_f32, border))
-            .rounding(Rounding::same(18.0))
-            .inner_margin(egui::Margin::symmetric(14.0, 5.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("‹").on_hover_text("Previous (Left)").clicked() && total > 1 {
-                        self.index = (self.index + total - 1) % total;
-                    }
-                    if ui.button("›").on_hover_text("Next (Right)").clicked() && total > 1 {
-                        self.index = (self.index + 1) % total;
-                    }
-                    ui.separator();
-                    let slide_txt = if self.diaporama_active { "⏸ Pause" } else { "▶ Diaporama" };
-                    if ui.button(slide_txt).on_hover_text("Slideshow (F5 / Space)").clicked() {
-                        self.diaporama_active = !self.diaporama_active;
-                        self.last_slide_tick = Instant::now();
-                        if self.diaporama_active && !self.fullscreen {
-                            self.set_fullscreen(true, ctx);
+        let pill_w = 500.0_f32.min(ui.available_width());
+        let left_pad = ((ui.available_width() - pill_w) * 0.5).max(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(left_pad);
+            egui::Frame::none()
+                .fill(pill_bg)
+                .stroke(Stroke::new(1.0_f32, border))
+                .rounding(Rounding::same(18.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 5.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("<").on_hover_text("Previous (Left)").clicked() && total > 1 {
+                            self.index = (self.index + total - 1) % total;
                         }
-                    }
-                    if ui.button(format!("{}s", self.interval_sec)).on_hover_text("Click to cycle 3s / 5s / 8s").clicked() {
-                        self.cycle_speed();
-                    }
-                    ui.separator();
-                    if ui.button("−").clicked() {
-                        self.zoom = (self.zoom / 1.25).max(1.0);
-                    }
-                    if ui.button("+").clicked() {
-                        self.zoom = (self.zoom * 1.25).min(8.0);
-                    }
-                    if ui.button("Fit").on_hover_text("Reset zoom (0)").clicked() {
-                        self.zoom = 1.0;
-                        self.pan = Vec2::ZERO;
-                        self.fill_mode = false;
-                    }
-                    if ui.button(if self.fill_mode { "Fill ✓" } else { "Fill" }).on_hover_text("Toggle Fit/Fill (M)").clicked() {
-                        self.fill_mode = !self.fill_mode;
-                        self.zoom = 1.0;
-                        self.pan = Vec2::ZERO;
-                    }
-                    ui.separator();
-                    if ui.button(if self.fullscreen { "Windowed" } else { "Fullscreen" }).on_hover_text("F11").clicked() {
-                        self.set_fullscreen(!self.fullscreen, ctx);
-                    }
+                        if ui.button(">").on_hover_text("Next (Right)").clicked() && total > 1 {
+                            self.index = (self.index + 1) % total;
+                        }
+                        ui.separator();
+                        let slide_txt = if self.diaporama_active { "Pause" } else { "Diaporama" };
+                        if ui.button(slide_txt).on_hover_text("Slideshow (F5 / Space)").clicked() {
+                            self.diaporama_active = !self.diaporama_active;
+                            self.last_slide_tick = Instant::now();
+                            if self.diaporama_active && !self.fullscreen {
+                                self.set_fullscreen(true, ctx);
+                            }
+                        }
+                        if ui.button(format!("{}s", self.interval_sec)).on_hover_text("Cycle speed (3s / 5s / 8s)").clicked() {
+                            self.cycle_speed();
+                        }
+                        ui.separator();
+                        if ui.button("-").clicked() {
+                            self.zoom = (self.zoom / 1.25).max(1.0);
+                        }
+                        if ui.button("+").clicked() {
+                            self.zoom = (self.zoom * 1.25).min(8.0);
+                        }
+                        if ui.button("Fit").on_hover_text("Reset zoom (0)").clicked() {
+                            self.zoom = 1.0;
+                            self.pan = Vec2::ZERO;
+                            self.fill_mode = false;
+                        }
+                        if ui.selectable_label(self.fill_mode, "Fill").on_hover_text("Toggle Fit/Fill (M)").clicked() {
+                            self.fill_mode = !self.fill_mode;
+                            self.zoom = 1.0;
+                            self.pan = Vec2::ZERO;
+                        }
+                        ui.separator();
+                        if ui.button(if self.fullscreen { "Windowed" } else { "Fullscreen" }).on_hover_text("F11").clicked() {
+                            self.set_fullscreen(!self.fullscreen, ctx);
+                        }
+                    });
                 });
-            });
+        });
     }
 
     fn draw_filmstrip(
@@ -514,7 +515,12 @@ impl ViewerState {
         let half = 7usize;
         let start = self.index.saturating_sub(half);
         let end = (self.index + half + 1).min(items.len());
+        let count = end.saturating_sub(start);
+        let strip_w = (count as f32) * 54.0;
+        let left_pad = ((ui.available_width() - strip_w) * 0.5).max(0.0);
+
         ui.horizontal(|ui| {
+            ui.add_space(left_pad);
             ui.spacing_mut().item_spacing.x = 6.0;
             for idx in start..end {
                 let it = &items[idx];
@@ -529,8 +535,8 @@ impl ViewerState {
                 let (rect, resp) = ui.allocate_exact_size(sz, Sense::click());
                 ui.painter().rect_filled(rect, Rounding::same(6.0), Color32::from_gray(40));
                 if let Some(tex) = loader.get_or_request_thumb(it.id, tpath) {
-                    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
-                    egui::Image::new((tex.id(), rect.size()))
+                    let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
+                    egui::Image::new((tex.id(), rect.shrink(1.0).size()))
                         .uv(uv)
                         .rounding(Rounding::same(5.0))
                         .paint_at(ui, rect.shrink(1.0));

@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod config;
 pub mod error;
+pub mod http;
 pub mod undo;
 pub mod updater;
 pub mod vault;
@@ -9,6 +10,7 @@ pub mod win_utils;
 pub use backup::{create_verified_backup, verify_backup_dir, BackupManifest, BackupSummary};
 pub use config::{get_default_data_dir, AppConfig, ConfigManager};
 pub use error::{LuminaError, Result};
+pub use http::https_get_bytes;
 pub use undo::{UndoEntry, UndoManager};
 pub use updater::{is_newer_version, parse_semver, select_installer_asset, ReleaseAsset};
 pub use vault::{LockedVaultEngine, VAULT_MAGIC};

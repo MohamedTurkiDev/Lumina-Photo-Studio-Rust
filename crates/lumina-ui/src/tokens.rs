@@ -1,4 +1,5 @@
-use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rounding, Sense, Stroke, Vec2, Visuals};
+use crate::icons::IconAtlas;
+use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2, Visuals};
 
 pub const SIDEBAR_WIDTH: f32 = 244.0;
 pub const GRID_GAP: f32 = 8.0;
@@ -59,6 +60,22 @@ pub const DARK: Palette = Palette {
     success: Color32::from_rgb(0x4A, 0xDE, 0x70),
 };
 
+pub fn load_native_windows_font(ctx: &egui::Context) {
+    for p in [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\SegoeUI.ttf"] {
+        if let Ok(bytes) = std::fs::read(p) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert("segoe_ui".into(), egui::FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe_ui".into());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
 pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
@@ -95,8 +112,15 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     ctx.set_style(style);
 }
 
-/// Apple macOS/iPadOS left-aligned sidebar row with crisp guaranteed-contrast active pill.
-pub fn sidebar_row(ui: &mut egui::Ui, icon: &str, label: &str, badge: Option<usize>, active: bool, pal: Palette) -> bool {
+pub fn sidebar_row(
+    ui: &mut egui::Ui,
+    icons: &IconAtlas,
+    icon_name: &str,
+    label: &str,
+    badge: Option<usize>,
+    active: bool,
+    pal: Palette,
+) -> bool {
     let desired = Vec2::new(ui.available_width(), 32.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
@@ -114,15 +138,13 @@ pub fn sidebar_row(ui: &mut egui::Ui, icon: &str, label: &str, badge: Option<usi
     let fg = if active { Color32::WHITE } else { pal.text };
     let icon_color = if active { Color32::WHITE } else { pal.accent };
 
+    let ico_rect = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+    if !icons.paint(ui, icon_name, ico_rect, icon_color) {
+        ui.painter().circle_filled(ico_rect.center(), 3.5, icon_color);
+    }
+
     ui.painter().text(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        icon,
-        FontId::proportional(14.0),
-        icon_color,
-    );
-    ui.painter().text(
-        Pos2::new(rect.left() + 34.0, rect.center().y),
+        Pos2::new(rect.left() + 36.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
@@ -131,7 +153,11 @@ pub fn sidebar_row(ui: &mut egui::Ui, icon: &str, label: &str, badge: Option<usi
 
     if let Some(cnt) = badge {
         if cnt > 0 {
-            let b_fg = if active { Color32::from_rgba_unmultiplied(255, 255, 255, 215) } else { pal.text_tertiary };
+            let b_fg = if active {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+            } else {
+                pal.text_tertiary
+            };
             ui.painter().text(
                 Pos2::new(rect.right() - 10.0, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
