@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::icons::cover_uv;
 use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
@@ -36,21 +37,17 @@ impl CreationsState {
     ) {
         let available_photos: Vec<&MediaItem> = photos.iter().filter(|m| m.media_type == "photo").take(12).collect();
         let src_desc = if from_selection {
-            format!("Queued {} selected photo(s)", available_photos.len())
+            format!("{} {}", available_photos.len(), tr("selected photo(s) queued"))
         } else {
-            format!("Queued {} recent photos (tip: select specific photos in Photos first)", available_photos.len())
+            format!("{} {}", available_photos.len(), tr("recent photos queued (tip: select photos in Photos first)"))
         };
 
-        // Queued Photos Visual Preview Strip
         apple_card(pal).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(&src_desc);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("FFmpeg: {}", if ffmpeg_available().is_some() { "Ready" } else { "Not Found" }))
-                            .small()
-                            .color(pal.text_secondary),
-                    );
+                    let ff = if ffmpeg_available().is_some() { tr("Ready") } else { tr("Not Found") };
+                    ui.label(egui::RichText::new(format!("FFmpeg: {ff}")).small().color(pal.text_secondary));
                 });
             });
             ui.add_space(8.0);
@@ -78,21 +75,21 @@ impl CreationsState {
         ui.columns(3, |cols| {
             apple_card(pal).show(&mut cols[0], |ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Photo Collage").size(17.0).strong());
+                    ui.label(egui::RichText::new(tr("Photo Collage")).size(17.0).strong());
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Arrange photos into a crisp, evenly-spaced Apple grid.").small().color(pal.text_secondary));
+                    ui.label(egui::RichText::new(tr("Arrange photos into a crisp, evenly-spaced Apple grid.")).small().color(pal.text_secondary));
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label("Columns:");
+                        ui.label(tr("Columns:"));
                         ui.add(egui::Slider::new(&mut self.cols, 2..=4));
                     });
                     ui.add_space(14.0);
-                    if primary_button(ui, "Export Collage (.jpg)...", pal).clicked() {
+                    if primary_button(ui, tr("Export Collage (.jpg)..."), pal).clicked() {
                         if let Some(dest) = rfd::FileDialog::new().set_file_name("lumina_collage.jpg").save_file() {
                             let paths: Vec<PathBuf> = available_photos.iter().take((self.cols * self.cols) as usize).map(|m| PathBuf::from(&m.file_path)).collect();
                             match create_collage(&paths, &dest, self.cols, 420, 12) {
-                                Ok(_) => self.status = format!("Collage saved to {}", dest.display()),
-                                Err(e) => self.status = format!("Collage error: {e}"),
+                                Ok(_) => self.status = format!("OK: {}", dest.display()),
+                                Err(e) => self.status = format!("Error: {e}"),
                             }
                         }
                     }
@@ -101,21 +98,21 @@ impl CreationsState {
 
             apple_card(pal).show(&mut cols[1], |ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Animated GIF").size(17.0).strong());
+                    ui.label(egui::RichText::new(tr("Animated GIF")).size(17.0).strong());
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Turn a burst or favorite sequence into a looping GIF.").small().color(pal.text_secondary));
+                    ui.label(egui::RichText::new(tr("Turn a burst or favorite sequence into a looping GIF.")).small().color(pal.text_secondary));
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label("Delay (ms):");
+                        ui.label(tr("Delay (ms):"));
                         ui.add(egui::Slider::new(&mut self.gif_delay_ms, 150..=1500));
                     });
                     ui.add_space(14.0);
-                    if primary_button(ui, "Export Animated GIF...", pal).clicked() {
+                    if primary_button(ui, tr("Export Animated GIF..."), pal).clicked() {
                         if let Some(dest) = rfd::FileDialog::new().set_file_name("lumina_animation.gif").save_file() {
                             let paths: Vec<PathBuf> = available_photos.iter().take(8).map(|m| PathBuf::from(&m.file_path)).collect();
                             match create_animated_gif(&paths, &dest, 480, self.gif_delay_ms) {
-                                Ok(_) => self.status = format!("Animated GIF saved to {}", dest.display()),
-                                Err(e) => self.status = format!("GIF error: {e}"),
+                                Ok(_) => self.status = format!("OK: {}", dest.display()),
+                                Err(e) => self.status = format!("Error: {e}"),
                             }
                         }
                     }
@@ -124,21 +121,21 @@ impl CreationsState {
 
             apple_card(pal).show(&mut cols[2], |ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Highlight Video").size(17.0).strong());
+                    ui.label(egui::RichText::new(tr("Highlight Video")).size(17.0).strong());
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Render a 720p H.264 slideshow movie using FFmpeg.").small().color(pal.text_secondary));
+                    ui.label(egui::RichText::new(tr("Render a 720p H.264 slideshow movie using FFmpeg.")).small().color(pal.text_secondary));
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label("Sec / Photo:");
+                        ui.label(tr("Sec / Photo:"));
                         ui.add(egui::Slider::new(&mut self.highlight_sec, 1.0..=6.0));
                     });
                     ui.add_space(14.0);
-                    if primary_button(ui, "Export Highlight (.mp4)...", pal).clicked() {
+                    if primary_button(ui, tr("Export Highlight (.mp4)..."), pal).clicked() {
                         if let Some(dest) = rfd::FileDialog::new().set_file_name("lumina_highlight.mp4").save_file() {
                             let paths: Vec<PathBuf> = available_photos.iter().take(12).map(|m| PathBuf::from(&m.file_path)).collect();
                             match create_highlight_video(&paths, &dest, self.highlight_sec) {
-                                Ok(_) => self.status = format!("Highlight video saved to {}", dest.display()),
-                                Err(e) => self.status = format!("Video error: {e}"),
+                                Ok(_) => self.status = format!("OK: {}", dest.display()),
+                                Err(e) => self.status = format!("Error: {e}"),
                             }
                         }
                     }

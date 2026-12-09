@@ -127,6 +127,9 @@ pub struct LuminaApp {
     granularity: String,
     dark_mode: bool,
     lang: Lang,
+    update_status: String,
+    update_url: Option<String>,
+    update_rx: Option<std::sync::mpsc::Receiver<Result<lumina_core::ReleaseCheck, String>>>,
     thumb_size: f32,
     shortcuts_open: bool,
     new_album_name: String,
@@ -196,6 +199,9 @@ impl LuminaApp {
             granularity,
             dark_mode,
             lang,
+            update_status: String::new(),
+            update_url: None,
+            update_rx: None,
             thumb_size,
             shortcuts_open: false,
             new_album_name: String::new(),
@@ -1347,6 +1353,62 @@ impl eframe::App for LuminaApp {
                     NavSection::Settings => {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.set_max_width(760.0);
+                            let recv_res = self.update_rx.as_ref().map(|rx| rx.try_recv());
+                            if let Some(res) = recv_res {
+                                match res {
+                                    Ok(Ok(info)) => {
+                                        if info.has_update {
+                                            self.update_status = format!("{} v{}", self.lang.t("Update available:"), info.latest_version);
+                                            self.update_url = Some(info.download_url.unwrap_or(info.release_url));
+                                        } else {
+                                            self.update_status = format!("{} (v{})", self.lang.t("You are up to date"), info.current_version);
+                                            self.update_url = None;
+                                        }
+                                        self.update_rx = None;
+                                    }
+                                    Ok(Err(e)) => {
+                                        self.update_status = format!("{}: {e}", self.lang.t("Update check failed"));
+                                        self.update_rx = None;
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                        self.update_rx = None;
+                                    }
+                                }
+                            }
+                            apple_card(pal).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.strong(self.lang.t("Software Update"));
+                                        ui.label(egui::RichText::new(format!("Lumina Photo Studio v{} (Rust Native - Win 8.1/10/11 x64)", env!("CARGO_PKG_VERSION"))).small().color(pal.text_secondary));
+                                        if !self.update_status.is_empty() {
+                                            ui.label(egui::RichText::new(&self.update_status).small().color(pal.accent));
+                                        }
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if let Some(url) = self.update_url.clone() {
+                                            if primary_button(ui, self.lang.t("Download Installer"), pal).clicked() {
+                                                lumina_core::open_external_url(&url);
+                                            }
+                                        }
+                                        let checking = self.update_rx.is_some();
+                                        let lbl = self.lang.t(if checking { "Checking..." } else { "Check for Updates" });
+                                        if ui.add_enabled(!checking, egui::Button::new(lbl)).clicked() {
+                                            self.update_status = self.lang.t("Checking...").into();
+                                            self.update_url = None;
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.update_rx = Some(rx);
+                                            std::thread::spawn(move || {
+                                                let r = lumina_core::check_github_release("MohamedTurkiDev/Lumina-Photo-Studio-Rust", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string());
+                                                let _ = tx.send(r);
+                                            });
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(10.0);
                             apple_card(pal).show(ui, |ui| {
                                 ui.strong(self.lang.t("Appearance & Language"));
                                 ui.add_space(6.0);
@@ -1367,12 +1429,14 @@ impl eframe::App for LuminaApp {
                                     ui.label(self.lang.t("Language:"));
                                     if chip_button(ui, "English", self.lang == Lang::En, pal) {
                                         self.lang = Lang::En;
+                                        self.lang.activate();
                                         self.cfg.config.language = "en".into();
                                         let _ = self.cfg.save();
                                         self.notify("Language: English");
                                     }
                                     if chip_button(ui, "Français", self.lang == Lang::Fr, pal) {
                                         self.lang = Lang::Fr;
+                                        self.lang.activate();
                                         self.cfg.config.language = "fr".into();
                                         let _ = self.cfg.save();
                                         self.notify("Langue : Français");

@@ -212,7 +212,7 @@ impl LockedFolderState {
                     ui.add(egui::TextEdit::singleline(&mut self.pass_confirm).password(true).hint_text("Confirm Password").desired_width(280.0));
                 }
                 ui.add_space(10.0);
-                let btn_txt = if init { "Unlock" } else { "Create Vault" };
+                let btn_txt = if init { crate::i18n::tr("Unlock") } else { "Create Vault" };
                 if primary_button(ui, btn_txt, pal).clicked() {
                     if !init {
                         if self.pass_input != self.pass_confirm {
@@ -254,7 +254,7 @@ impl LockedFolderState {
             if ui.button("+ Import Files to Vault").clicked() {
                 self.import_files(ctx);
             }
-            if ui.button("Lock Now").clicked() {
+            if ui.button(crate::i18n::tr("Lock Now")).clicked() {
                 self.lock_now();
                 return;
             }

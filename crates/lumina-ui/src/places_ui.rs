@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::tokens::{apple_card, primary_button, Palette};
 use eframe::egui::{self, Color32, ColorImage, Context, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use lumina_core::https_get_bytes;
@@ -48,18 +49,17 @@ impl PlacesMapState {
                     let bytes_opt = if cache_file.is_file() {
                         std::fs::read(&cache_file).ok()
                     } else {
-                        // Esri ArcGIS uses /{z}/{y}/{x} and requires zero API key
                         let esri_path = if key.dark {
                             format!("/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
                         } else {
                             format!("/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
                         };
-                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.5.1")
+                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.5.2")
                             .ok()
                             .filter(|b| b.len() > 200)
                             .or_else(|| {
                                 let osm_path = format!("/{}/{}/{}.png", key.z, key.x, key.y);
-                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.5.1")
+                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.5.2")
                                     .ok()
                                     .filter(|b| b.len() > 200)
                             });
@@ -129,17 +129,7 @@ impl PlacesMapState {
         self.center_lat = (min_lat + max_lat) * 0.5;
         self.center_lon = (min_lon + max_lon) * 0.5;
         let span = (max_lat - min_lat).abs().max((max_lon - min_lon).abs());
-        self.zoom = if span < 0.05 {
-            12
-        } else if span < 0.5 {
-            10
-        } else if span < 3.0 {
-            7
-        } else if span < 15.0 {
-            5
-        } else {
-            3
-        };
+        self.zoom = if span < 0.05 { 12 } else if span < 0.5 { 10 } else if span < 3.0 { 7 } else if span < 15.0 { 5 } else { 3 };
         self.fitted_once = true;
     }
 
@@ -156,7 +146,7 @@ impl PlacesMapState {
 
         if clusters.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.label(egui::RichText::new("No geotagged photos with GPS coordinates found in your library.").color(pal.text_secondary));
+                ui.add(egui::Label::new(egui::RichText::new(tr("No geotagged photos with GPS coordinates found in your library.")).color(pal.text_secondary)).selectable(false));
             });
             return None;
         }
@@ -167,25 +157,23 @@ impl PlacesMapState {
 
         let mut selected: Option<(String, Vec<i64>)> = None;
 
-        // Top Map Toolbar
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} location cluster(s)  ·  Drag to pan, scroll to zoom", clusters.len())).color(pal.text_secondary));
+            ui.label(egui::RichText::new(format!("{} {}", clusters.len(), tr("location cluster(s)  |  Drag to pan, scroll to zoom"))).color(pal.text_secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Fit All").clicked() {
+                if ui.button(tr("Fit All")).clicked() {
                     self.fit_clusters(clusters);
                 }
                 if ui.button("+").clicked() {
                     self.zoom = (self.zoom + 1).min(16);
                 }
-                ui.label(format!("Zoom {}", self.zoom));
-                if ui.button("−").clicked() {
+                ui.label(format!("{} {}", tr("Zoom"), self.zoom));
+                if ui.button("-").clicked() {
                     self.zoom = (self.zoom - 1).max(2);
                 }
             });
         });
         ui.add_space(6.0);
 
-        // Real Slippy Map Canvas
         let map_h = (ui.available_height() * 0.62).clamp(280.0, 520.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), map_h), Sense::click_and_drag());
         let bg = if pal.dark { Color32::from_rgb(18, 22, 28) } else { Color32::from_rgb(218, 232, 242) };
@@ -232,13 +220,9 @@ impl PlacesMapState {
             }
         }
 
-        // Draw glowing interactive cluster pins
         for c in clusters {
             let (px, py) = Self::latlon_to_world_px(c.lat, c.lon, self.zoom);
-            let pos = Pos2::new(
-                rect.center().x + (px - center_px) as f32,
-                rect.center().y + (py - center_py) as f32,
-            );
+            let pos = Pos2::new(rect.center().x + (px - center_px) as f32, rect.center().y + (py - center_py) as f32);
             if !rect.contains(pos) {
                 continue;
             }
@@ -246,20 +230,13 @@ impl PlacesMapState {
             painter.circle_filled(pos, r + 5.0, pal.accent_tint);
             painter.circle_filled(pos, r, pal.accent);
             painter.circle_stroke(pos, r, Stroke::new(2.0_f32, Color32::WHITE));
-            painter.text(
-                pos,
-                egui::Align2::CENTER_CENTER,
-                c.media_ids.len().to_string(),
-                egui::FontId::proportional(12.5),
-                Color32::WHITE,
-            );
-
+            painter.text(pos, egui::Align2::CENTER_CENTER, c.media_ids.len().to_string(), egui::FontId::proportional(12.5), Color32::WHITE);
             let pin_rect = Rect::from_center_size(pos, Vec2::splat(r * 2.2));
             let presp = ui.interact(pin_rect, ui.id().with(("pin", &c.label)), Sense::click());
             if presp.clicked() {
                 selected = Some((c.label.clone(), c.media_ids.clone()));
             }
-            presp.on_hover_text(format!("{} ({} photos) — Click to open", c.label, c.media_ids.len()));
+            presp.on_hover_text(format!("{} ({})", c.label, c.media_ids.len()));
         }
 
         ui.add_space(12.0);
@@ -269,13 +246,13 @@ impl PlacesMapState {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.strong(&c.label);
-                            ui.label(egui::RichText::new(format!("{:.4}, {:.4}  ·  {} photo(s)", c.lat, c.lon, c.media_ids.len())).small().color(pal.text_secondary));
+                            ui.label(egui::RichText::new(format!("{:.4}, {:.4}  |  {} {}", c.lat, c.lon, c.media_ids.len(), tr("items"))).small().color(pal.text_secondary));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_button(ui, "Open Photos", pal).clicked() {
+                            if primary_button(ui, tr("Open Photos"), pal).clicked() {
                                 selected = Some((c.label.clone(), c.media_ids.clone()));
                             }
-                            if ui.button("Center on Map").clicked() {
+                            if ui.button(tr("Center on Map")).clicked() {
                                 self.center_lat = c.lat;
                                 self.center_lon = c.lon;
                                 self.zoom = 12;

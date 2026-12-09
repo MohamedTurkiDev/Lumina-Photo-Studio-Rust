@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
@@ -151,37 +152,39 @@ impl DuplicatesCleanerState {
             }
         });
 
-        // Top Bar
         egui::TopBottomPanel::top("dup_cleaner_top")
             .exact_height(54.0)
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if icons.icon_text_btn(ui, "chevron_left", "Done", pal.text).clicked() {
+                    if icons.icon_text_btn(ui, "chevron_left", tr("Done"), pal.text).clicked() {
                         self.open = false;
                         action = DuplicatesAction::Close;
                     }
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Duplicate Cleaner Studio").size(16.0).strong());
+                    ui.label(egui::RichText::new(tr("Duplicate Cleaner Studio")).size(16.0).strong());
                     if !self.groups.is_empty() {
                         ui.label(
                             egui::RichText::new(format!(
-                                "Group {} of {}  |  {} cleaned",
+                                "{} {} {} {}  |  {} {}",
+                                tr("Group"),
                                 self.group_idx + 1,
+                                tr("of"),
                                 self.groups.len(),
-                                self.trashed_count
+                                self.trashed_count,
+                                tr("cleaned")
                             ))
                             .color(pal.text_secondary),
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !self.groups.is_empty() {
-                            if ui.add_enabled(self.group_idx + 1 < self.groups.len(), egui::Button::new("Next Group >")).clicked() {
+                            if ui.add_enabled(self.group_idx + 1 < self.groups.len(), egui::Button::new(tr("Next Group >"))).clicked() {
                                 self.group_idx += 1;
                                 self.candidate_idx = 1;
                                 self.drag_offset_x = 0.0;
                             }
-                            if ui.add_enabled(self.group_idx > 0, egui::Button::new("< Prev Group")).clicked() {
+                            if ui.add_enabled(self.group_idx > 0, egui::Button::new(tr("< Prev Group"))).clicked() {
                                 self.group_idx -= 1;
                                 self.candidate_idx = 1;
                                 self.drag_offset_x = 0.0;
@@ -198,7 +201,7 @@ impl DuplicatesCleanerState {
                     ui.centered_and_justified(|ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new("Your library is clean — no exact or similar duplicates remaining!")
+                                egui::RichText::new(tr("Your library is clean - no exact or similar duplicates remaining!"))
                                     .size(16.0)
                                     .color(pal.text_secondary),
                             )
@@ -223,7 +226,6 @@ impl DuplicatesCleanerState {
                 let best = &grp.items[0];
                 let cand = &grp.items[self.candidate_idx];
 
-                // Request full EXIF-rotated previews + ensure instant cached thumbs are available
                 for it in &grp.items {
                     let tp = it
                         .thumb_relpath
@@ -236,16 +238,15 @@ impl DuplicatesCleanerState {
                 self.request_preview(best.id, &best.file_path, best.orientation);
                 self.request_preview(cand.id, &cand.file_path, cand.orientation);
 
-                // Top instruction & quick-clean bar
                 ui.horizontal(|ui| {
-                    let kind_badge = if grp.kind == "exact" { "EXACT DUPLICATE" } else { "LOOK-ALIKE" };
+                    let kind_badge = if grp.kind == "exact" { tr("EXACT DUPLICATE") } else { tr("LOOK-ALIKE") };
                     ui.label(egui::RichText::new(kind_badge).strong().color(pal.accent));
                     ui.label(
-                        egui::RichText::new("Drag right photo LEFT to Trash, RIGHT to Keep — or use Left / Right keys")
+                        egui::RichText::new(tr("Drag right photo LEFT to Trash, RIGHT to Keep - or use Left / Right keys"))
                             .color(pal.text_secondary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, "Keep Best, Trash All Extras", pal).clicked() {
+                        if primary_button(ui, tr("Keep Best, Trash All Extras"), pal).clicked() {
                             let extras: Vec<i64> = grp.items.iter().skip(1).map(|m| m.id).collect();
                             self.trashed_count += extras.len();
                             self.groups.remove(self.group_idx);
@@ -256,10 +257,8 @@ impl DuplicatesCleanerState {
                 });
                 ui.add_space(12.0);
 
-                // Side-by-Side Comparison: Left = Best Reference, Right = Swipeable Candidate
                 let card_h = (ui.available_height() - 128.0).max(260.0);
                 ui.columns(2, |cols| {
-                    // LEFT: Best Quality Reference
                     apple_card(pal).show(&mut cols[0], |ui| {
                         ui.horizontal(|ui| {
                             egui::Frame::none()
@@ -267,11 +266,11 @@ impl DuplicatesCleanerState {
                                 .rounding(Rounding::same(6.0))
                                 .inner_margin(egui::Margin::symmetric(8.0, 2.0))
                                 .show(ui, |ui| {
-                                    ui.label(egui::RichText::new("BEST QUALITY").small().strong().color(Color32::WHITE));
+                                    ui.label(egui::RichText::new(tr("BEST QUALITY")).small().strong().color(Color32::WHITE));
                                 });
                             ui.strong(&best.original_filename);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icons.icon_btn(ui, "trash", "Trash", pal.danger).on_hover_text("Trash Left & Keep Right Instead").clicked() {
+                                if icons.icon_btn(ui, "trash", tr("Trash"), pal.danger).on_hover_text(tr("Keep Right, Trash Left")).clicked() {
                                     trash_left_promote_right = true;
                                 }
                                 ui.label(
@@ -296,11 +295,10 @@ impl DuplicatesCleanerState {
                         }
                     });
 
-                    // RIGHT: Swipeable Candidate Photo
                     apple_card(pal).show(&mut cols[1], |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("CANDIDATE {} / {}", self.candidate_idx, grp.items.len() - 1))
+                                egui::RichText::new(format!("{} {} / {}", tr("CANDIDATE"), self.candidate_idx, grp.items.len() - 1))
                                     .small()
                                     .strong()
                                     .color(pal.accent),
@@ -343,26 +341,25 @@ impl DuplicatesCleanerState {
                         }
 
                         if self.drag_offset_x > 25.0 {
-                            let stamp = Rect::from_center_size(rect.center(), Vec2::new(150.0, 48.0));
+                            let stamp = Rect::from_center_size(rect.center(), Vec2::new(160.0, 48.0));
                             ui.painter().rect(stamp, Rounding::same(10.0), Color32::from_rgba_unmultiplied(40, 167, 69, 220), Stroke::new(2.0_f32, Color32::WHITE));
-                            ui.painter().text(stamp.center(), egui::Align2::CENTER_CENTER, "KEEP ->", egui::FontId::proportional(20.0), Color32::WHITE);
+                            ui.painter().text(stamp.center(), egui::Align2::CENTER_CENTER, tr("KEEP ->"), egui::FontId::proportional(20.0), Color32::WHITE);
                         } else if self.drag_offset_x < -25.0 {
-                            let stamp = Rect::from_center_size(rect.center(), Vec2::new(150.0, 48.0));
+                            let stamp = Rect::from_center_size(rect.center(), Vec2::new(160.0, 48.0));
                             ui.painter().rect(stamp, Rounding::same(10.0), Color32::from_rgba_unmultiplied(229, 52, 43, 220), Stroke::new(2.0_f32, Color32::WHITE));
-                            ui.painter().text(stamp.center(), egui::Align2::CENTER_CENTER, "<- TRASH", egui::FontId::proportional(20.0), Color32::WHITE);
+                            ui.painter().text(stamp.center(), egui::Align2::CENTER_CENTER, tr("<- TRASH"), egui::FontId::proportional(20.0), Color32::WHITE);
                         }
                     });
                 });
 
                 ui.add_space(12.0);
 
-                // Bottom Swipe Action Buttons
                 ui.horizontal(|ui| {
-                    let btn_w = 500.0_f32.min(ui.available_width());
+                    let btn_w = 520.0_f32.min(ui.available_width());
                     ui.add_space(((ui.available_width() - btn_w) * 0.5).max(0.0));
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("<- Trash Right").color(Color32::WHITE).strong())
+                            egui::Button::new(egui::RichText::new(tr("<- Trash Right")).color(Color32::WHITE).strong())
                                 .fill(pal.danger)
                                 .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(10.0)),
@@ -372,13 +369,13 @@ impl DuplicatesCleanerState {
                         swipe_trash_right = true;
                     }
                     ui.add_space(10.0);
-                    if ui.button("Keep Right, Trash Left").clicked() {
+                    if ui.button(tr("Keep Right, Trash Left")).clicked() {
                         trash_left_promote_right = true;
                     }
                     ui.add_space(10.0);
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Keep Both ->").color(Color32::WHITE).strong())
+                            egui::Button::new(egui::RichText::new(tr("Keep Both ->")).color(Color32::WHITE).strong())
                                 .fill(pal.success)
                                 .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(10.0)),
@@ -390,7 +387,6 @@ impl DuplicatesCleanerState {
                 });
 
                 ui.add_space(8.0);
-                // Visual mini-strip of all photos in this duplicate group
                 ui.horizontal(|ui| {
                     let strip_w = (grp.items.len() as f32) * 56.0;
                     ui.add_space(((ui.available_width() - strip_w) * 0.5).max(0.0));
