@@ -612,7 +612,7 @@ impl eframe::App for LuminaApp {
                 .items
                 .get(self.viewer.index)
                 .and_then(|it| self.edits_repo.get_edit_params(it.id).ok().flatten());
-            match self.viewer.show(ctx, &self.items, &mut self.loader, pal, edit_json, &self.cfg.thumb_cache_dir) {
+            match self.viewer.show(ctx, &self.items, &mut self.loader, &self.icons, pal, edit_json, &self.cfg.thumb_cache_dir) {
                 ViewerAction::ToggleFavorite(id, fav) => self.toggle_fav_ids(vec![id], fav),
                 ViewerAction::Trash(id) => self.trash_ids(vec![id]),
                 ViewerAction::SaveMetadata { id, location, notes } => {
@@ -648,8 +648,8 @@ impl eframe::App for LuminaApp {
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(12.0, 14.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (lrect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    if !self.icons.paint(ui, "photos", lrect, pal.accent) { ui.painter().circle_filled(lrect.center(), 8.0, pal.accent); }
+                    let (lrect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    if let Some(logo) = &self.icons.app_logo { egui::Image::new((logo.id(), lrect.size())).rounding(Rounding::same(6.0)).paint_at(ui, lrect); } else { ui.painter().circle_filled(lrect.center(), 8.0, pal.accent); }
                     ui.label(egui::RichText::new("Lumina").size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(egui::RichText::new("Studio").small().color(pal.text_tertiary));
@@ -768,22 +768,22 @@ impl eframe::App for LuminaApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("+").clicked() {
+                        if self.icons.icon_btn(ui, "zoom_in", "+", pal.text).on_hover_text("Zoom In").clicked() {
                             self.thumb_size = (self.thumb_size + 24.0).min(320.0);
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
                         if ui.add(egui::Slider::new(&mut self.thumb_size, 110.0..=320.0).show_value(false)).changed() {
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
-                        if ui.button("-").clicked() {
+                        if self.icons.icon_btn(ui, "zoom_out", "-", pal.text).on_hover_text("Zoom Out").clicked() {
                             self.thumb_size = (self.thumb_size - 24.0).max(110.0);
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
                         ui.separator();
-                        if ui.button("?").on_hover_text("Shortcuts (F1)").clicked() {
+                        if self.icons.icon_btn(ui, "info", "?", pal.text).on_hover_text("Shortcuts (F1)").clicked() {
                             self.shortcuts_open = !self.shortcuts_open;
                         }
-                        if ui.button("Slideshow").on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
+                        if self.icons.icon_text_btn(ui, "play", "Slideshow", pal.text).on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
                             self.viewer.open_at(0, true, ctx);
                         }
                     });
@@ -827,7 +827,7 @@ impl eframe::App for LuminaApp {
                                             do_perm_delete = true;
                                         }
                                     } else {
-                                        if ui.button("Favorite").clicked() {
+                                        if self.icons.icon_text_btn(ui, "favorites", "Favorite", pal.text).clicked() {
                                             do_fav = true;
                                         }
                                         ui.menu_button("+ Add to Album ▾", |ui| {
@@ -844,18 +844,18 @@ impl eframe::App for LuminaApp {
                                         if self.active_album.is_some() && ui.button("Remove from Album").clicked() {
                                             remove_from_cur_album = true;
                                         }
-                                        if self.selected_ids.len() == 1 && ui.button("Edit (E)").clicked() {
+                                        if self.selected_ids.len() == 1 && self.icons.icon_text_btn(ui, "edit", "Edit", pal.text).clicked() {
                                             do_edit = true;
                                         }
-                                        if (2..=4).contains(&self.selected_ids.len()) && ui.button("Compare (C)").clicked() {
+                                        if (2..=4).contains(&self.selected_ids.len()) && self.icons.icon_text_btn(ui, "grid", "Compare", pal.text).clicked() {
                                             do_compare = true;
                                         }
-                                        if ui.button("Trash").clicked() {
+                                        if self.icons.icon_text_btn(ui, "trash", "Trash", pal.danger).clicked() {
                                             do_trash = true;
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button("Clear (Esc)").clicked() {
+                                    if self.icons.icon_btn(ui, "close", "X", pal.text_secondary).on_hover_text("Clear Selection (Esc)").clicked() {
                                         do_clear = true;
                                     }
                                 });
@@ -944,13 +944,13 @@ impl eframe::App for LuminaApp {
                     ui.label(egui::RichText::new(heading).size(26.0).strong());
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, "+ Import", pal).on_hover_text("Import Folder (Ctrl+I)").clicked() {
+                        if self.icons.primary_icon_btn(ui, "import", "Import", pal).on_hover_text("Import Folder (Ctrl+I)").clicked() {
                             self.start_import_folder(ctx);
                         }
-                        if ui.button("Duplicates").clicked() {
+                        if self.icons.icon_text_btn(ui, "grid", "Duplicates", pal.text).clicked() {
                             self.open_duplicates_scan();
                         }
-                        if ui.button(if self.dark_mode { "Light Mode" } else { "Dark Mode" }).clicked() {
+                        if self.icons.icon_btn(ui, if self.dark_mode { "sun" } else { "moon" }, "Theme", pal.text).on_hover_text(if self.dark_mode { "Switch to Light Mode" } else { "Switch to Dark Mode" }).clicked() {
                             self.dark_mode = !self.dark_mode;
                             self.cfg.config.theme = if self.dark_mode { "dark" } else { "light" }.into();
                             let _ = self.cfg.save();
