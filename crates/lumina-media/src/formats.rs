@@ -37,3 +37,15 @@ pub fn find_local_tool(tool_name: &str) -> Option<PathBuf> {
     }
     None
 }
+pub fn apply_exif_orientation(img: image::DynamicImage, orientation: i32) -> image::DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}

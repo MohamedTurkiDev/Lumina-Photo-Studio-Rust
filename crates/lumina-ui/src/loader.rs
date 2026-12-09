@@ -1,6 +1,6 @@
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::imageops::FilterType;
-use lumina_media::{render_edited_image, EditRecipe};
+use lumina_media::{apply_exif_orientation, render_edited_image, EditRecipe};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -21,6 +21,7 @@ pub struct FullRequest {
     pub media_id: i64,
     pub path: PathBuf,
     pub edit_json: Option<String>,
+    pub orientation: i32,
 }
 
 pub struct FullResult {
@@ -83,7 +84,7 @@ impl ImageLoader {
                         let recipe: EditRecipe = serde_json::from_str(json).unwrap_or_default();
                         render_edited_image(&req.path, &recipe, Some(3840))
                     } else {
-                        image::open(&req.path).map_err(Into::into)
+                        image::open(&req.path).map(|im| apply_exif_orientation(im, req.orientation)).map_err(Into::into)
                     };
                     if let Ok(img) = img_res {
                         let rgb = img.to_rgb8();
@@ -153,7 +154,7 @@ impl ImageLoader {
         None
     }
 
-    pub fn request_full(&mut self, media_id: i64, path: PathBuf, edit_json: Option<String>) {
+    pub fn request_full(&mut self, media_id: i64, path: PathBuf, edit_json: Option<String>, orientation: i32) {
         if self.full_texture.as_ref().map(|(id, _)| *id) == Some(media_id) {
             return;
         }
@@ -161,7 +162,7 @@ impl ImageLoader {
             return;
         }
         self.full_in_flight = Some(media_id);
-        let _ = self.full_tx.send(FullRequest { media_id, path, edit_json });
+        let _ = self.full_tx.send(FullRequest { media_id, path, edit_json, orientation });
     }
     pub fn get_cached_thumb(&self, media_id: i64) -> Option<&TextureHandle> {
         self.textures.get(&media_id)

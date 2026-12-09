@@ -1,10 +1,12 @@
 use crate::icons::{cover_uv, IconAtlas};
+use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
 use eframe::egui::{self, Align, Color32, ColorImage, Context, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use lumina_ai::DuplicateGroup;
 use lumina_core::format_bytes;
+use lumina_media::apply_exif_orientation;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -17,6 +19,7 @@ pub enum DuplicatesAction {
 struct DupImgReq {
     media_id: i64,
     path: PathBuf,
+    orientation: i32,
 }
 
 struct DupImgRes {
@@ -49,6 +52,7 @@ impl DuplicatesCleanerState {
             .spawn(move || {
                 while let Ok(req) = req_rx.recv() {
                     if let Ok(img) = image::open(&req.path) {
+                        let img = apply_exif_orientation(img, req.orientation);
                         let resized = if img.width().max(img.height()) > 1200 {
                             img.resize(1200, 1200, image::imageops::FilterType::Triangle)
                         } else {
@@ -88,16 +92,15 @@ impl DuplicatesCleanerState {
         self.open = true;
     }
 
-    fn get_or_load(&mut self, media_id: i64, path: &str) -> Option<&TextureHandle> {
-        if self.textures.contains_key(&media_id) {
-            return self.textures.get(&media_id);
+    fn request_preview(&mut self, media_id: i64, path: &str, orientation: i32) {
+        if self.textures.contains_key(&media_id) || self.in_flight.contains(&media_id) {
+            return;
         }
         let pb = PathBuf::from(path);
-        if !self.in_flight.contains(&media_id) && pb.exists() {
+        if pb.exists() {
             self.in_flight.insert(media_id);
-            let _ = self.tx.send(DupImgReq { media_id, path: pb });
+            let _ = self.tx.send(DupImgReq { media_id, path: pb, orientation });
         }
-        None
     }
 
     fn advance_candidate(&mut self) {
@@ -114,7 +117,14 @@ impl DuplicatesCleanerState {
         }
     }
 
-    pub fn show(&mut self, ctx: &Context, icons: &IconAtlas, pal: Palette) -> DuplicatesAction {
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        icons: &IconAtlas,
+        loader: &mut ImageLoader,
+        thumb_cache_dir: &Path,
+        pal: Palette,
+    ) -> DuplicatesAction {
         if !self.open {
             return DuplicatesAction::None;
         }
@@ -127,7 +137,8 @@ impl DuplicatesCleanerState {
 
         let mut action = DuplicatesAction::None;
         let mut swipe_keep = false;
-        let mut swipe_trash = false;
+        let mut swipe_trash_right = false;
+        let mut trash_left_promote_right = false;
 
         ctx.input(|i| {
             if i.key_pressed(Key::Escape) {
@@ -136,7 +147,7 @@ impl DuplicatesCleanerState {
             } else if i.key_pressed(Key::ArrowRight) {
                 swipe_keep = true;
             } else if i.key_pressed(Key::ArrowLeft) {
-                swipe_trash = true;
+                swipe_trash_right = true;
             }
         });
 
@@ -212,16 +223,25 @@ impl DuplicatesCleanerState {
                 let best = &grp.items[0];
                 let cand = &grp.items[self.candidate_idx];
 
-                // Preload both textures
-                let _ = self.get_or_load(best.id, &best.file_path);
-                let _ = self.get_or_load(cand.id, &cand.file_path);
+                // Request full EXIF-rotated previews + ensure instant cached thumbs are available
+                for it in &grp.items {
+                    let tp = it
+                        .thumb_relpath
+                        .as_deref()
+                        .map(|r| thumb_cache_dir.join(r))
+                        .filter(|p| p.exists())
+                        .unwrap_or_else(|| PathBuf::from(&it.file_path));
+                    let _ = loader.get_or_request_thumb(it.id, tp);
+                }
+                self.request_preview(best.id, &best.file_path, best.orientation);
+                self.request_preview(cand.id, &cand.file_path, cand.orientation);
 
                 // Top instruction & quick-clean bar
                 ui.horizontal(|ui| {
                     let kind_badge = if grp.kind == "exact" { "EXACT DUPLICATE" } else { "LOOK-ALIKE" };
                     ui.label(egui::RichText::new(kind_badge).strong().color(pal.accent));
                     ui.label(
-                        egui::RichText::new("Drag the right photo LEFT to Trash, RIGHT to Keep — or use Left / Right arrow keys")
+                        egui::RichText::new("Drag right photo LEFT to Trash, RIGHT to Keep — or use Left / Right keys")
                             .color(pal.text_secondary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -237,7 +257,7 @@ impl DuplicatesCleanerState {
                 ui.add_space(12.0);
 
                 // Side-by-Side Comparison: Left = Best Reference, Right = Swipeable Candidate
-                let card_h = (ui.available_height() - 125.0).max(260.0);
+                let card_h = (ui.available_height() - 128.0).max(260.0);
                 ui.columns(2, |cols| {
                     // LEFT: Best Quality Reference
                     apple_card(pal).show(&mut cols[0], |ui| {
@@ -251,6 +271,9 @@ impl DuplicatesCleanerState {
                                 });
                             ui.strong(&best.original_filename);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icons.icon_btn(ui, "trash", "Trash", pal.danger).on_hover_text("Trash Left & Keep Right Instead").clicked() {
+                                    trash_left_promote_right = true;
+                                }
                                 ui.label(
                                     egui::RichText::new(format!("{}  |  Q={:.1}", format_bytes(best.file_size.max(0) as u64), best.quality_score))
                                         .small()
@@ -261,7 +284,8 @@ impl DuplicatesCleanerState {
                         ui.add_space(8.0);
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), card_h - 46.0), Sense::hover());
                         ui.painter().rect_filled(rect, Rounding::same(10.0), pal.surface_alt);
-                        if let Some(tex) = self.textures.get(&best.id) {
+                        let tex_opt = self.textures.get(&best.id).or_else(|| loader.get_cached_thumb(best.id));
+                        if let Some(tex) = tex_opt {
                             let ts = tex.size_vec2();
                             let scale = (rect.width() / ts.x).min(rect.height() / ts.y);
                             let draw = Rect::from_center_size(rect.center(), ts * scale);
@@ -301,12 +325,13 @@ impl DuplicatesCleanerState {
                             if self.drag_offset_x > 90.0 {
                                 swipe_keep = true;
                             } else if self.drag_offset_x < -90.0 {
-                                swipe_trash = true;
+                                swipe_trash_right = true;
                             }
                             self.drag_offset_x = 0.0;
                         }
 
-                        if let Some(tex) = self.textures.get(&cand.id) {
+                        let tex_opt = self.textures.get(&cand.id).or_else(|| loader.get_cached_thumb(cand.id));
+                        if let Some(tex) = tex_opt {
                             let ts = tex.size_vec2();
                             let scale = (rect.width() / ts.x).min(rect.height() / ts.y);
                             let center = rect.center() + Vec2::new(self.drag_offset_x.clamp(-180.0, 180.0), 0.0);
@@ -317,7 +342,6 @@ impl DuplicatesCleanerState {
                             ui.put(rect, egui::Spinner::new());
                         }
 
-                        // Live Swipe Stamp Overlay
                         if self.drag_offset_x > 25.0 {
                             let stamp = Rect::from_center_size(rect.center(), Vec2::new(150.0, 48.0));
                             ui.painter().rect(stamp, Rounding::same(10.0), Color32::from_rgba_unmultiplied(40, 167, 69, 220), Stroke::new(2.0_f32, Color32::WHITE));
@@ -332,25 +356,31 @@ impl DuplicatesCleanerState {
 
                 ui.add_space(12.0);
 
-                // Bottom Swipe Action Buttons + Group Strip
+                // Bottom Swipe Action Buttons
                 ui.horizontal(|ui| {
-                    let btn_w = 340.0_f32.min(ui.available_width());
+                    let btn_w = 500.0_f32.min(ui.available_width());
                     ui.add_space(((ui.available_width() - btn_w) * 0.5).max(0.0));
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("<- Swipe Left: Trash").color(Color32::WHITE).strong())
+                            egui::Button::new(egui::RichText::new("<- Trash Right").color(Color32::WHITE).strong())
                                 .fill(pal.danger)
+                                .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(10.0)),
                         )
                         .clicked()
                     {
-                        swipe_trash = true;
+                        swipe_trash_right = true;
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(10.0);
+                    if ui.button("Keep Right, Trash Left").clicked() {
+                        trash_left_promote_right = true;
+                    }
+                    ui.add_space(10.0);
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Swipe Right: Keep ->").color(Color32::WHITE).strong())
+                            egui::Button::new(egui::RichText::new("Keep Both ->").color(Color32::WHITE).strong())
                                 .fill(pal.success)
+                                .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(10.0)),
                         )
                         .clicked()
@@ -367,7 +397,8 @@ impl DuplicatesCleanerState {
                     for (idx, it) in grp.items.iter().enumerate() {
                         let (r, bresp) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), Sense::click());
                         ui.painter().rect_filled(r, Rounding::same(6.0), pal.surface_alt);
-                        if let Some(tex) = self.textures.get(&it.id) {
+                        let tex_opt = self.textures.get(&it.id).or_else(|| loader.get_cached_thumb(it.id));
+                        if let Some(tex) = tex_opt {
                             let uv = cover_uv(tex.size_vec2(), r.size(), 0.5);
                             egui::Image::new((tex.id(), r.shrink(1.0).size())).uv(uv).rounding(Rounding::same(5.0)).paint_at(ui, r.shrink(1.0));
                         }
@@ -383,10 +414,22 @@ impl DuplicatesCleanerState {
                     }
                 });
 
-                if swipe_keep {
+                if trash_left_promote_right {
+                    let trash_id = best.id;
+                    self.trashed_count += 1;
+                    self.groups[self.group_idx].items.remove(0);
+                    if self.groups[self.group_idx].items.len() < 2 {
+                        self.groups.remove(self.group_idx);
+                        self.candidate_idx = 1;
+                    } else {
+                        self.candidate_idx = 1;
+                    }
+                    self.drag_offset_x = 0.0;
+                    action = DuplicatesAction::TrashIds(vec![trash_id]);
+                } else if swipe_keep {
                     self.kept_ids.insert(cand.id);
                     self.advance_candidate();
-                } else if swipe_trash {
+                } else if swipe_trash_right {
                     let trash_id = cand.id;
                     self.trashed_count += 1;
                     self.groups[self.group_idx].items.remove(self.candidate_idx);

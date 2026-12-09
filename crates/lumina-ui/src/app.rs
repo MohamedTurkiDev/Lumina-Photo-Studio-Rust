@@ -605,7 +605,7 @@ impl eframe::App for LuminaApp {
         }
 
         if self.duplicates.open {
-            match self.duplicates.show(ctx, &self.icons, pal) {
+            match self.duplicates.show(ctx, &self.icons, &mut self.loader, &self.cfg.thumb_cache_dir, pal) {
                 DuplicatesAction::TrashIds(ids) => self.trash_ids(ids),
                 DuplicatesAction::Close | DuplicatesAction::None => {}
             }
@@ -1081,13 +1081,8 @@ impl eframe::App for LuminaApp {
                                                     }
                                                 }
                                             } else {
-                                                ui.painter().text(
-                                                    rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    "A",
-                                                    egui::FontId::proportional(28.0),
-                                                    pal.text_tertiary,
-                                                );
+                                                let ire = Rect::from_center_size(rect.center(), Vec2::splat(32.0));
+                                                self.icons.paint(ui, "albums", ire, pal.text_tertiary);
                                             }
                                             if resp.clicked() {
                                                 open_alb = Some(alb.clone());
@@ -1188,6 +1183,16 @@ impl eframe::App for LuminaApp {
                         // Person detail bar (Rename + Photo Grid)
                         if let Some(p) = self.active_person.clone() {
                             ui.horizontal(|ui| {
+                                let (av_rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                                ui.painter().circle_filled(av_rect.center(), 19.0, pal.surface_alt);
+                                if let Some(rel) = &p.cover_crop_relpath {
+                                    let cp = self.cfg.face_cache_dir.join(rel);
+                                    let key = -(1_000_000 + p.id);
+                                    if let Some(tex) = self.loader.get_or_request_sized(key, cp, 220) {
+                                        let uv = cover_uv(tex.size_vec2(), av_rect.size(), 0.35);
+                                        egui::Image::new((tex.id(), av_rect.size())).uv(uv).rounding(Rounding::same(19.0)).paint_at(ui, av_rect);
+                                    }
+                                }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.rename_person_draft)
                                         .hint_text("Name this person...")
@@ -1321,7 +1326,7 @@ impl eframe::App for LuminaApp {
                             self.items.clone()
                         };
                         let from_sel = !self.selected_ids.is_empty();
-                        self.creations.show(ui, &pool, from_sel, pal);
+                        self.creations.show(ui, &pool, from_sel, &mut self.loader, &self.cfg.thumb_cache_dir, pal);
                     }
 
                     NavSection::Locked => self.locked.show(ui, ctx, pal),
@@ -1428,9 +1433,30 @@ impl eframe::App for LuminaApp {
 impl LuminaApp {
     fn draw_virtual_photo_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: crate::tokens::Palette) {
         if self.items.is_empty() {
+            let mut clear_search = false;
             ui.centered_and_justified(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new("No items in this view.").size(15.0).color(pal.text_secondary)).selectable(false));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    let msg = if self.section == NavSection::Search && !self.search_query.trim().is_empty() {
+                        format!("No photos matched \"{}\"", self.search_query.trim())
+                    } else if self.active_album.is_some() {
+                        "This album is empty. Select photos in Photos and click '+ Add to Album'.".into()
+                    } else {
+                        "No items in this view.".into()
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(msg).size(15.0).color(pal.text_secondary)).selectable(false));
+                    if self.section == NavSection::Search && !self.search_query.trim().is_empty() {
+                        ui.add_space(10.0);
+                        if primary_button(ui, "Clear Search", pal).clicked() {
+                            clear_search = true;
+                        }
+                    }
+                });
             });
+            if clear_search {
+                self.search_query.clear();
+                self.run_search();
+            }
             return;
         }
 

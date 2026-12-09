@@ -115,9 +115,11 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, btn_hover_stroke);
     visuals.widgets.hovered.rounding = Rounding::same(9.0);
 
-    visuals.widgets.active.bg_fill = p.accent;
-    visuals.widgets.active.weak_bg_fill = p.accent;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    // In egui 0.29, Visuals::strong_text_color() reads widgets.active.fg_stroke.color!
+    // Keeping fg_stroke = p.text guarantees crisp dark bold headings in Light Mode.
+    visuals.widgets.active.bg_fill = btn_hover;
+    visuals.widgets.active.weak_bg_fill = btn_hover;
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
     visuals.widgets.active.rounding = Rounding::same(9.0);
 

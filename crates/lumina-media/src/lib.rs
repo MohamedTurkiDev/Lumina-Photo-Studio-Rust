@@ -11,7 +11,7 @@ pub use creations::{create_animated_gif, create_collage, create_highlight_video}
 pub use editor::{render_edited_image, EditRecipe, COLOR_PRESETS};
 pub use video_editor::{extract_video_frame, ffmpeg_available, trim_video};
 pub use error::{MediaError, MediaResult};
-pub use formats::{classify_extension, find_local_tool, MediaKind};
+pub use formats::{apply_exif_orientation, classify_extension, find_local_tool, MediaKind};
 pub use hashing::{compute_dhash, compute_quality_score, compute_sha256, hamming_distance};
 pub use importer::{discover_media_files, ImportSummary, MediaImportEngine};
 pub use thumbnails::ThumbnailEngine;

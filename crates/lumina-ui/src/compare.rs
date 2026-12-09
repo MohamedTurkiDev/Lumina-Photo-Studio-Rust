@@ -1,6 +1,7 @@
 use crate::tokens::Palette;
 use eframe::egui::{self, Color32, ColorImage, Context, Key, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use lumina_db::MediaItem;
+use lumina_media::apply_exif_orientation;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -49,12 +50,13 @@ impl CompareState {
 
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        let paths: Vec<PathBuf> = limited.iter().map(|m| PathBuf::from(&m.file_path)).collect();
+        let paths: Vec<(PathBuf, i32)> = limited.iter().map(|m| (PathBuf::from(&m.file_path), m.orientation)).collect();
         let ctx_bg = ctx.clone();
 
         thread::spawn(move || {
-            for (i, p) in paths.into_iter().enumerate() {
+            for (i, (p, ori)) in paths.into_iter().enumerate() {
                 if let Ok(img) = image::open(&p) {
+                    let img = apply_exif_orientation(img, ori);
                     let resized = if img.width().max(img.height()) > 1600 {
                         img.resize(1600, 1600, image::imageops::FilterType::Triangle)
                     } else {

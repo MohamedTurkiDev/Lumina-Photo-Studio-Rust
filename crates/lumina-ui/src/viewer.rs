@@ -34,6 +34,7 @@ pub struct ViewerState {
     pub loc_draft: String,
     pub notes_draft: String,
     pub loaded_meta_id: i64,
+    last_pill_w: f32,
 }
 
 impl ViewerState {
@@ -55,6 +56,7 @@ impl ViewerState {
             loc_draft: String::new(),
             notes_draft: String::new(),
             loaded_meta_id: -1,
+            last_pill_w: 440.0,
         }
     }
 
@@ -133,7 +135,7 @@ impl ViewerState {
             .filter(|p| p.exists())
             .unwrap_or_else(|| PathBuf::from(&item_path));
         let _ = loader.get_or_request_thumb(item_id, fallback_thumb_path);
-        loader.request_full(item_id, item_path.clone().into(), edit_json);
+        loader.request_full(item_id, item_path.clone().into(), edit_json, item.orientation);
 
         let mut action = ViewerAction::None;
         let typing = ctx.wants_keyboard_input();
@@ -456,11 +458,11 @@ impl ViewerState {
         } else {
             pal.separator
         };
-        let pill_w = 560.0_f32.min(ui.available_width());
+        let pill_w = self.last_pill_w.min(ui.available_width());
         let left_pad = ((ui.available_width() - pill_w) * 0.5).max(0.0);
         ui.horizontal(|ui| {
             ui.add_space(left_pad);
-            egui::Frame::none()
+            let pill_resp = egui::Frame::none()
                 .fill(pill_bg)
                 .stroke(Stroke::new(1.0_f32, border))
                 .rounding(Rounding::same(18.0))
@@ -509,6 +511,10 @@ impl ViewerState {
                         }
                     });
                 });
+            let actual_w = pill_resp.response.rect.width();
+            if actual_w > 100.0 && (actual_w - self.last_pill_w).abs() > 1.0 {
+                self.last_pill_w = actual_w;
+            }
         });
     }
 
