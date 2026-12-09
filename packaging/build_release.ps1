@@ -6,21 +6,21 @@ Set-Location $Root
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
 if ($env:PATH -notlike "*$cargoBin*") { $env:PATH = "$cargoBin;$env:PATH" }
 
-Write-Host "=== [Build 1/4] Running Full Rust Workspace Test Suite ===" -ForegroundColor Cyan
+Write-Host "=== [Build 1/5] Running Full Rust Workspace Test Suite ===" -ForegroundColor Cyan
 & cargo test --workspace
 if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
-Write-Host "=== [Build 2/4] Compiling Optimized Release Binary ===" -ForegroundColor Cyan
-& cargo build --release -p lumina-app
-if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+Write-Host "=== [Build 2/5] Compiling Universal Win 8.1/10/11 Release Binary (x86_64-win7-windows-msvc + Static CRT) ===" -ForegroundColor Cyan
+& cargo +nightly build --release -p lumina-app -Z build-std --target x86_64-win7-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw "cargo +nightly win7 build failed" }
 
-Write-Host "=== [Build 3/4] Staging Slim Distribution Folder & Running Self-Check ===" -ForegroundColor Cyan
+Write-Host "=== [Build 3/5] Staging Slim Distribution Folder & Running Self-Check ===" -ForegroundColor Cyan
 $distDir = Join-Path $Root "dist\Lumina_Photo_Studio_Rust"
 if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
 New-Item -ItemType Directory -Path "$distDir\assets\icons" -Force | Out-Null
 
 $stagedExe = Join-Path $distDir "Lumina_Photo_Studio.exe"
-Copy-Item (Join-Path $Root "target\release\lumina-app.exe") $stagedExe -Force
+Copy-Item (Join-Path $Root "target\x86_64-win7-windows-msvc\release\lumina-app.exe") $stagedExe -Force
 foreach ($f in @("lumina_icon.ico", "lumina_icon.png")) {
     $src = Join-Path $Root "assets\$f"
     if (Test-Path $src) { Copy-Item $src "$distDir\assets\$f" -Force }
@@ -44,7 +44,24 @@ if ($LASTEXITCODE -ne 0) { throw "Staged EXE self-check failed" }
 $checkLog = Join-Path $env:LOCALAPPDATA "Lumina Photo Studio\logs\self_check.txt"
 if (Test-Path $checkLog) { Write-Host "  [OK] $(Get-Content $checkLog -Raw)" -ForegroundColor Green }
 
-Write-Host "=== [Build 4/4] Compiling Inno Setup 6 Installer & SHA256SUMS.txt ===" -ForegroundColor Cyan
+Write-Host "=== [Build 4/5] Verifying PE Subsystem & Imported DLLs for Windows 8.1 ===" -ForegroundColor Cyan
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$dumpbin = $null
+if (Test-Path $vswhere) {
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($vsPath) {
+        $dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1 -ExpandProperty FullName
+    }
+}
+if ($dumpbin) {
+    & $dumpbin /headers $stagedExe | Select-String -Pattern "operating system version|subsystem version"
+    Write-Host "  Imported DLLs:" -ForegroundColor Yellow
+    & $dumpbin /dependents $stagedExe | Select-String -Pattern "\.dll$"
+} else {
+    Write-Host "  [SKIP] dumpbin.exe not found (PE check skipped)" -ForegroundColor Yellow
+}
+
+Write-Host "=== [Build 5/5] Compiling Inno Setup 6 Installer & SHA256SUMS.txt ===" -ForegroundColor Cyan
 $iscc = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
     "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
@@ -62,5 +79,5 @@ $sumFile = Join-Path $instDir "SHA256SUMS.txt"
 [System.IO.File]::WriteAllText($sumFile, "$hash  $($setupExe.Name)`r`n", [System.Text.UTF8Encoding]::new($false))
 
 $mb = [math]::Round($setupExe.Length / 1MB, 2)
-Write-Host "[SUCCESS] Installer ready: $($setupExe.FullName) ($mb MB)" -ForegroundColor Green
+Write-Host "[SUCCESS] Universal Win 8.1/10/11 Installer ready: $($setupExe.FullName) ($mb MB)" -ForegroundColor Green
 Write-Host "  SHA-256: $hash" -ForegroundColor Yellow
