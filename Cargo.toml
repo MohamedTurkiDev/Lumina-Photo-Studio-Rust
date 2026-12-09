@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lumina-core",
+    "crates/lumina-db",
+    "crates/lumina-media",
+    "crates/lumina-ai",
+    "crates/lumina-ui",
+    "crates/lumina-app",
+]
+
+[workspace.package]
+version = "1.5.1"
+edition = "2021"
+authors = ["Mohamed Turki"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

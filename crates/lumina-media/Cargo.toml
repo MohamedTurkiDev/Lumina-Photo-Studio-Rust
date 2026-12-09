@@ -1,0 +1,7 @@
+[package]
+name = "lumina-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lumina-core = { path = "../lumina-core" }

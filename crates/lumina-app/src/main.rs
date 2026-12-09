@@ -1,0 +1,23 @@
+use lumina_core::ConfigManager;
+use lumina_db::{Database, MediaRepository};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--self-check") {
+        let mgr = ConfigManager::new(None).expect("ConfigManager init failed");
+        let live_count = if mgr.db_path.exists() {
+            let db = Database::new(&mgr.db_path).expect("Database handle failed");
+            MediaRepository::new(db).count_active_media().unwrap_or(-1)
+        } else {
+            0
+        };
+        println!(
+            "SELF_CHECK_OK version={} data_dir={} live_active_media={}",
+            env!("CARGO_PKG_VERSION"),
+            mgr.data_dir.display(),
+            live_count
+        );
+        return;
+    }
+    println!("Lumina Photo Studio (Rust v{}) ready.", env!("CARGO_PKG_VERSION"));
+}

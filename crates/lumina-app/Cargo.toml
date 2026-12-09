@@ -1,0 +1,11 @@
+[package]
+name = "lumina-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lumina-core = { path = "../lumina-core" }
+lumina-db = { path = "../lumina-db" }
+lumina-media = { path = "../lumina-media" }
+lumina-ai = { path = "../lumina-ai" }
+lumina-ui = { path = "../lumina-ui" }
