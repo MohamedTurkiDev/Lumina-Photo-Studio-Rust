@@ -19,5 +19,9 @@ fn main() {
         );
         return;
     }
-    println!("Lumina Photo Studio (Rust v{}) ready.", env!("CARGO_PKG_VERSION"));
+
+    if let Err(e) = lumina_ui::run_native_ui() {
+        eprintln!("Lumina UI failed: {e}");
+        std::process::exit(1);
+    }
 }
