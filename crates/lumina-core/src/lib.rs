@@ -2,12 +2,14 @@ pub mod config;
 pub mod error;
 pub mod undo;
 pub mod updater;
+pub mod vault;
 pub mod win_utils;
 
 pub use config::{get_default_data_dir, AppConfig, ConfigManager};
 pub use error::{LuminaError, Result};
 pub use undo::{UndoEntry, UndoManager};
 pub use updater::{is_newer_version, parse_semver, select_installer_asset, ReleaseAsset};
+pub use vault::{LockedVaultEngine, VAULT_MAGIC};
 pub use win_utils::{format_bytes, reveal_in_explorer, set_as_desktop_wallpaper};
 
 #[cfg(test)]
@@ -56,5 +58,28 @@ mod tests {
             ReleaseAsset { name: "Lumina_Photo_Studio_Setup_1.5.1.exe".into(), download_url: "u2".into() },
         ];
         assert_eq!(select_installer_asset(&assets).unwrap().download_url, "u2");
+    }
+
+    #[test]
+    fn lmv1_vault_encrypt_decrypt_lock_and_password_change() {
+        let dir = tempdir().unwrap();
+        let mut vault = LockedVaultEngine::new(dir.path()).unwrap();
+        assert!(!vault.is_initialized());
+        vault.setup_password("secret123").unwrap();
+        assert!(vault.is_initialized() && vault.is_unlocked());
+
+        let blob = vault.encrypt_blob(b"private photo bytes", b"file:uid1").unwrap();
+        assert_eq!(&blob[..4], VAULT_MAGIC);
+        assert_eq!(vault.decrypt_blob(&blob, b"file:uid1").unwrap(), b"private photo bytes");
+        assert!(vault.decrypt_blob(&blob, b"file:wrong_aad").is_err());
+
+        vault.lock();
+        assert!(!vault.is_unlocked());
+        assert!(!vault.unlock("wrong").unwrap());
+        assert!(vault.unlock("secret123").unwrap());
+        vault.change_password("secret123", "newpass456").unwrap();
+        vault.lock();
+        assert!(vault.unlock("newpass456").unwrap());
+        assert_eq!(vault.decrypt_blob(&blob, b"file:uid1").unwrap(), b"private photo bytes");
     }
 }

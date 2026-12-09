@@ -5,3 +5,13 @@ edition.workspace = true
 
 [dependencies]
 lumina-core = { path = "../lumina-core" }
+lumina-db = { path = "../lumina-db" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+walkdir = "2.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

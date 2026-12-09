@@ -12,14 +12,13 @@ members = [
 [workspace.package]
 version = "1.5.1"
 edition = "2021"
-authors = ["Mohamed Turki"]
-license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
 tempfile = "3.13"
 
 [profile.release]
