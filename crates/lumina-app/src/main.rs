@@ -1,3 +1,4 @@
+use lumina_ai::OfflineModelRegistry;
 use lumina_core::ConfigManager;
 use lumina_db::{Database, MediaRepository};
 
@@ -11,11 +12,13 @@ fn main() {
         } else {
             0
         };
+        let models = OfflineModelRegistry::new(vec![mgr.models_dir.clone()]).list_available();
         println!(
-            "SELF_CHECK_OK version={} data_dir={} live_active_media={}",
+            "SELF_CHECK_OK version={} data_dir={} live_active_media={} offline_models={}",
             env!("CARGO_PKG_VERSION"),
             mgr.data_dir.display(),
-            live_count
+            live_count,
+            models.len()
         );
         return;
     }

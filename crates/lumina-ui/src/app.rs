@@ -2,13 +2,24 @@ use crate::loader::ImageLoader;
 use crate::tokens::{apply_palette, DARK, FOOTER_HEIGHT, GRID_GAP, LIGHT, SIDEBAR_WIDTH};
 use crate::viewer::{ViewerAction, ViewerState};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use lumina_ai::{
+    detect_and_save_events, find_exact_duplicates, find_similar_photos, generate_memories,
+    parse_natural_query, DuplicateGroup, MemoryCard, OfflineModelRegistry,
+};
 use lumina_core::{format_bytes, reveal_in_explorer, set_as_desktop_wallpaper, ConfigManager, UndoEntry, UndoManager};
 use lumina_db::{
     run_migrations, Album, Database, EditsRepository, EventRecord, EventsAndMemoriesRepository,
     LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, SearchAndPlacesRepository,
 };
+use lumina_media::{MediaImportEngine, ThumbnailEngine};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver},
+    Arc,
+};
+use std::thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
@@ -53,6 +64,19 @@ impl NavSection {
     }
 }
 
+pub enum BgTaskMsg {
+    Progress { done: usize, total: usize, label: String },
+    Finished { message: String, reload: bool },
+}
+
+pub struct ActiveTask {
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
+    pub cancel: Arc<AtomicBool>,
+    pub rx: Receiver<BgTaskMsg>,
+}
+
 pub struct LuminaApp {
     cfg: ConfigManager,
     media_repo: MediaRepository,
@@ -69,6 +93,10 @@ pub struct LuminaApp {
     albums: Vec<Album>,
     people: Vec<PersonRecord>,
     events: Vec<EventRecord>,
+    memories: Vec<MemoryCard>,
+    dup_groups: Vec<DuplicateGroup>,
+    duplicates_open: bool,
+
     selected_ids: HashSet<i64>,
     last_clicked_row: Option<usize>,
 
@@ -77,8 +105,11 @@ pub struct LuminaApp {
     dark_mode: bool,
     thumb_size: f32,
     shortcuts_open: bool,
+    new_album_name: String,
     toast: Option<(String, std::time::Instant)>,
+    active_task: Option<ActiveTask>,
     viewer: ViewerState,
+    model_count: usize,
 }
 
 impl LuminaApp {
@@ -99,6 +130,7 @@ impl LuminaApp {
         let thumb_size = (cfg.config.grid_thumb_size as f32).clamp(110.0, 320.0);
         let interval = cfg.config.slideshow_interval_sec;
         let granularity = cfg.config.default_view_mode.clone();
+        let model_count = OfflineModelRegistry::new(vec![cfg.models_dir.clone()]).list_available().len();
 
         let mut app = Self {
             cfg,
@@ -115,6 +147,9 @@ impl LuminaApp {
             albums: Vec::new(),
             people: Vec::new(),
             events: Vec::new(),
+            memories: Vec::new(),
+            dup_groups: Vec::new(),
+            duplicates_open: false,
             selected_ids: HashSet::new(),
             last_clicked_row: None,
             search_query: String::new(),
@@ -122,8 +157,11 @@ impl LuminaApp {
             dark_mode,
             thumb_size,
             shortcuts_open: false,
+            new_album_name: String::new(),
             toast: None,
+            active_task: None,
             viewer: ViewerState::new(interval),
+            model_count,
         };
         app.reload_current_section();
         app
@@ -131,6 +169,81 @@ impl LuminaApp {
 
     fn notify(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    fn start_import_folder(&mut self, ctx: &egui::Context) {
+        if self.active_task.is_some() {
+            self.notify("Wait for the current task to finish or cancel it");
+            return;
+        }
+        let Some(folder) = rfd::FileDialog::new().set_title("Import Photos & Videos Folder").pick_folder() else {
+            return;
+        };
+        let repo = self.media_repo.clone();
+        let thumb_dir = self.cfg.thumb_cache_dir.clone();
+        let mode = self.cfg.config.default_import_mode.clone();
+        let managed = PathBuf::from(&self.cfg.config.managed_library_dir);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx_bg = ctx.clone();
+
+        thread::spawn(move || {
+            let Ok(thumbs) = ThumbnailEngine::new(thumb_dir, 360) else {
+                let _ = tx.send(BgTaskMsg::Finished { message: "Thumbnail cache error".into(), reload: false });
+                return;
+            };
+            let engine = MediaImportEngine::new(repo, thumbs);
+            let managed_opt = if mode == "copy" { Some(managed.as_path()) } else { None };
+            let res = engine.run_import(&[folder], &mode, managed_opt, &cancel_bg, |done, total, fname| {
+                let _ = tx.send(BgTaskMsg::Progress {
+                    done,
+                    total,
+                    label: format!("Importing ({done}/{total}): {fname}"),
+                });
+                ctx_bg.request_repaint();
+            });
+            let message = match res {
+                Ok(s) if s.cancelled => format!("Import cancelled ({} imported)", s.imported),
+                Ok(s) => format!("Imported {} new item(s) ({} skipped, {} errors)", s.imported, s.skipped, s.errors),
+                Err(e) => format!("Import error: {e}"),
+            };
+            let _ = tx.send(BgTaskMsg::Finished { message, reload: true });
+            ctx_bg.request_repaint();
+        });
+
+        self.active_task = Some(ActiveTask {
+            title: "Importing media...".into(),
+            done: 0,
+            total: 0,
+            cancel,
+            rx,
+        });
+    }
+
+    fn poll_active_task(&mut self) {
+        let mut finished: Option<(String, bool)> = None;
+        if let Some(task) = &mut self.active_task {
+            while let Ok(msg) = task.rx.try_recv() {
+                match msg {
+                    BgTaskMsg::Progress { done, total, label } => {
+                        task.done = done;
+                        task.total = total;
+                        task.title = label;
+                    }
+                    BgTaskMsg::Finished { message, reload } => {
+                        finished = Some((message, reload));
+                    }
+                }
+            }
+        }
+        if let Some((msg, reload)) = finished {
+            self.active_task = None;
+            self.notify(msg);
+            if reload {
+                self.reload_current_section();
+            }
+        }
     }
 
     fn reload_current_section(&mut self) {
@@ -171,6 +284,11 @@ impl LuminaApp {
             NavSection::Events => {
                 self.events = self.events_repo.list_events().unwrap_or_default();
             }
+            NavSection::Memories => {
+                let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+                self.memories = generate_memories(&all);
+                self.items = all;
+            }
             NavSection::Search => {
                 self.run_search();
             }
@@ -181,32 +299,65 @@ impl LuminaApp {
     fn run_search(&mut self) {
         let q = self.search_query.trim();
         let sort = self.cfg.config.sort_order.clone();
+        let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
         if q.is_empty() {
-            self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+            self.items = all;
             return;
         }
-        let ids = self.search_repo.search_fts(q, 200).unwrap_or_default();
-        let mut found = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Ok(Some(item)) = self.media_repo.get_media_by_id(id) {
-                found.push(item);
-            }
-        }
-        if found.is_empty() {
-            let ql = q.to_ascii_lowercase();
-            found = self
-                .media_repo
-                .list_scope(LibraryScope::Photos, &sort)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|m| {
-                    m.original_filename.to_ascii_lowercase().contains(&ql)
-                        || m.location_label.as_deref().unwrap_or("").to_ascii_lowercase().contains(&ql)
-                        || m.notes.as_deref().unwrap_or("").to_ascii_lowercase().contains(&ql)
-                })
-                .collect();
-        }
-        self.items = found;
+        let crit = parse_natural_query(q);
+        let fts_hits: HashSet<i64> = if !crit.keywords.is_empty() {
+            let fts_q = crit.keywords.join(" ");
+            self.search_repo.search_fts(&fts_q, 300).unwrap_or_default().into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+
+        self.items = all
+            .into_iter()
+            .filter(|m| {
+                if let Some(ref mt) = crit.media_type {
+                    if &m.media_type != mt {
+                        return false;
+                    }
+                }
+                if crit.favorites_only && !m.is_favorite {
+                    return false;
+                }
+                if let Some(y) = crit.year {
+                    if !m.date_taken.starts_with(&y.to_string()) {
+                        return false;
+                    }
+                }
+                if let Some(mo) = crit.month {
+                    let target = format!("-{:02}-", mo);
+                    if !m.date_taken.contains(&target) {
+                        return false;
+                    }
+                }
+                if crit.keywords.is_empty() {
+                    return true;
+                }
+                if fts_hits.contains(&m.id) {
+                    return true;
+                }
+                let hay = format!(
+                    "{} {} {}",
+                    m.original_filename.to_ascii_lowercase(),
+                    m.location_label.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    m.notes.as_deref().unwrap_or("").to_ascii_lowercase()
+                );
+                crit.keywords.iter().all(|kw| hay.contains(kw))
+            })
+            .collect();
+    }
+
+    fn open_duplicates_scan(&mut self) {
+        let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
+        let mut groups = find_exact_duplicates(&all);
+        let thresh = self.cfg.config.duplicate_similarity_threshold;
+        groups.extend(find_similar_photos(&all, thresh));
+        self.dup_groups = groups;
+        self.duplicates_open = true;
     }
 
     fn thumb_path_for(&self, item: &MediaItem) -> PathBuf {
@@ -257,14 +408,18 @@ impl LuminaApp {
         if self.viewer.open || ctx.wants_keyboard_input() {
             return;
         }
+        let mut trigger_import = false;
         ctx.input(|i| {
             if i.key_pressed(Key::F1) {
                 self.shortcuts_open = !self.shortcuts_open;
+            } else if i.modifiers.ctrl && i.key_pressed(Key::I) {
+                trigger_import = true;
             } else if i.modifiers.ctrl && i.key_pressed(Key::A) {
                 self.selected_ids = self.items.iter().map(|m| m.id).collect();
             } else if i.key_pressed(Key::Escape) {
                 self.selected_ids.clear();
                 self.shortcuts_open = false;
+                self.duplicates_open = false;
             } else if i.modifiers.ctrl && i.key_pressed(Key::Z) {
                 if let Some(lbl) = self.undo.undo() {
                     self.notify(format!("Undid: {lbl}"));
@@ -290,15 +445,18 @@ impl LuminaApp {
                 }
             }
         });
+        if trigger_import {
+            self.start_import_folder(ctx);
+        }
     }
 }
 
 impl eframe::App for LuminaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.loader.poll(ctx);
+        self.poll_active_task();
         let pal = if self.dark_mode { DARK } else { LIGHT };
 
-        // Viewer takes over the full window when open (true borderless fullscreen support)
         if self.viewer.open {
             let edit_json = self
                 .items
@@ -328,7 +486,7 @@ impl eframe::App for LuminaApp {
 
         self.handle_global_shortcuts(ctx);
 
-        // Left Apple-Pro Sidebar (240px)
+        // Left Sidebar
         egui::SidePanel::left("lumina_sidebar")
             .exact_width(SIDEBAR_WIDTH)
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(12.0, 12.0)))
@@ -383,10 +541,7 @@ impl eframe::App for LuminaApp {
                         }
                         for &(sec, lbl) in *entries {
                             let active = self.section == sec;
-                            let btn = egui::SelectableLabel::new(
-                                active,
-                                egui::RichText::new(lbl).size(13.5),
-                            );
+                            let btn = egui::SelectableLabel::new(active, egui::RichText::new(lbl).size(13.5));
                             if ui.add_sized([SIDEBAR_WIDTH - 28.0, 30.0], btn).clicked() {
                                 self.section = sec;
                                 self.active_album = None;
@@ -409,7 +564,7 @@ impl eframe::App for LuminaApp {
                 });
             });
 
-        // Bottom-Right Apple Status & Zoom Footer
+        // Bottom Footer (with live cancellable progress bar when a background task is active)
         egui::TopBottomPanel::bottom("lumina_footer")
             .exact_height(FOOTER_HEIGHT)
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 6.0)))
@@ -433,7 +588,19 @@ impl eframe::App for LuminaApp {
                         ui.label(format!("{} items", self.items.len()));
                     }
 
-                    if let Some((msg, t)) = &self.toast {
+                    if let Some(task) = &self.active_task {
+                        ui.separator();
+                        ui.label(&task.title);
+                        let frac = if task.total > 0 {
+                            (task.done as f32 / task.total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.add_sized([120.0, 16.0], egui::ProgressBar::new(frac).show_percentage());
+                        if ui.button("X Cancel").clicked() {
+                            task.cancel.store(true, Ordering::Relaxed);
+                        }
+                    } else if let Some((msg, t)) = &self.toast {
                         if t.elapsed().as_secs() < 4 {
                             ui.add_space(16.0);
                             ui.label(egui::RichText::new(msg).color(pal.accent));
@@ -467,7 +634,6 @@ impl eframe::App for LuminaApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.window).inner_margin(egui::Margin::symmetric(20.0, 14.0)))
             .show(ctx, |ui| {
-                // Header Row
                 ui.horizontal(|ui| {
                     let heading = if let Some(alb) = &self.active_album {
                         format!("Album: {}", alb.name)
@@ -476,6 +642,12 @@ impl eframe::App for LuminaApp {
                     };
                     ui.heading(egui::RichText::new(heading).size(26.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("+ Import").on_hover_text("Import Folder (Ctrl+I)").clicked() {
+                            self.start_import_folder(ctx);
+                        }
+                        if ui.button("Duplicates").clicked() {
+                            self.open_duplicates_scan();
+                        }
                         if ui.button(if self.dark_mode { "Light" } else { "Dark" }).clicked() {
                             self.dark_mode = !self.dark_mode;
                             self.cfg.config.theme = if self.dark_mode { "dark" } else { "light" }.into();
@@ -493,13 +665,12 @@ impl eframe::App for LuminaApp {
                 });
                 ui.add_space(6.0);
 
-                // Search bar when in Search section
                 if self.section == NavSection::Search {
                     ui.horizontal(|ui| {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.search_query)
-                                .hint_text("Search filename, OCR text, location, notes...")
-                                .desired_width(360.0),
+                                .hint_text("Try: 'favorite videos 2026', 'august flower', filename, OCR...")
+                                .desired_width(420.0),
                         );
                         if resp.changed() && self.search_query.trim().is_empty() {
                             self.run_search();
@@ -522,6 +693,7 @@ impl eframe::App for LuminaApp {
                     NavSection::Settings => {
                         ui.label(format!("Data Directory: {}", self.cfg.data_dir.display()));
                         ui.label(format!("SQLite Database: {}", self.cfg.db_path.display()));
+                        ui.label(format!("Offline AI Models Found: {} / 9", self.model_count));
                         ui.label(format!("Update Repo: {}", self.cfg.config.update_repo));
                         ui.add_space(10.0);
                         if ui.button("Save Preferences").clicked() {
@@ -530,6 +702,16 @@ impl eframe::App for LuminaApp {
                         }
                     }
                     NavSection::Albums if self.active_album.is_none() => {
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.new_album_name);
+                            if ui.button("+ Create Album").clicked() && !self.new_album_name.trim().is_empty() {
+                                let name = self.new_album_name.trim().to_string();
+                                let _ = self.media_repo.create_album(&name, "");
+                                self.new_album_name.clear();
+                                self.reload_current_section();
+                            }
+                        });
+                        ui.add_space(8.0);
                         if self.albums.is_empty() {
                             ui.label("No albums yet.");
                         } else {
@@ -555,17 +737,90 @@ impl eframe::App for LuminaApp {
                         }
                     }
                     NavSection::Events => {
-                        if self.events.is_empty() {
-                            ui.label("No events yet.");
+                        if ui.button("Detect Events from Library").clicked() {
+                            let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
+                            let found = detect_and_save_events(&all, &self.events_repo);
+                            self.notify(format!("Detected {} event cluster(s)", found.len()));
+                            self.reload_current_section();
+                        }
+                        ui.add_space(8.0);
+                        let mut confirm_id = None;
+                        for ev in &self.events {
+                            ui.horizontal(|ui| {
+                                ui.strong(&ev.name);
+                                ui.label(format!("[{}] ({} to {})", ev.status, ev.start_date, ev.end_date));
+                                if ev.status == "suggested" && ui.button("Confirm").clicked() {
+                                    confirm_id = Some(ev.id);
+                                }
+                            });
+                        }
+                        if let Some(id) = confirm_id {
+                            let _ = self.events_repo.confirm_event(id);
+                            self.reload_current_section();
+                        }
+                    }
+                    NavSection::Memories => {
+                        if self.memories.is_empty() {
+                            ui.label("Import more photos to generate Memories.");
                         } else {
-                            for ev in &self.events {
-                                ui.label(format!("{} [{}] ({} to {})", ev.name, ev.status, ev.start_date, ev.end_date));
+                            let mut play_mem: Option<Vec<i64>> = None;
+                            for m in &self.memories {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&m.title);
+                                    ui.label(&m.subtitle);
+                                    if ui.button("▶ Play Memory").clicked() {
+                                        play_mem = Some(m.media_ids.clone());
+                                    }
+                                });
+                            }
+                            if let Some(ids) = play_mem {
+                                let id_set: HashSet<i64> = ids.into_iter().collect();
+                                self.items.retain(|it| id_set.contains(&it.id));
+                                if !self.items.is_empty() {
+                                    self.viewer.open_at(0, true, ctx);
+                                }
                             }
                         }
                     }
                     _ => self.draw_virtual_photo_grid(ui, ctx, pal),
                 }
             });
+
+        // Duplicates Modal
+        if self.duplicates_open {
+            let mut trash_extras: Vec<i64> = Vec::new();
+            egui::Window::new("Exact & Similar Duplicates")
+                .collapsible(false)
+                .default_width(520.0)
+                .open(&mut self.duplicates_open)
+                .show(ctx, |ui| {
+                    if self.dup_groups.is_empty() {
+                        ui.label("No exact or similar duplicates found!");
+                    } else {
+                        ui.label(format!("Found {} duplicate group(s) (best quality kept first):", self.dup_groups.len()));
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                            for (gi, grp) in self.dup_groups.iter().enumerate() {
+                                ui.strong(format!("Group #{} [{}] — {} items", gi + 1, grp.kind, grp.items.len()));
+                                for (idx, it) in grp.items.iter().enumerate() {
+                                    let tag = if idx == 0 { "KEEP (Best)" } else { "Duplicate" };
+                                    ui.label(format!("  [{tag}] {} ({}, Q={:.1})", it.original_filename, format_bytes(it.file_size.max(0) as u64), it.quality_score));
+                                }
+                                if ui.button("Move Extras to Trash").clicked() {
+                                    for it in grp.items.iter().skip(1) {
+                                        trash_extras.push(it.id);
+                                    }
+                                }
+                                ui.separator();
+                            }
+                        });
+                    }
+                });
+            if !trash_extras.is_empty() {
+                self.trash_ids(trash_extras);
+                self.open_duplicates_scan();
+            }
+        }
 
         // F1 Shortcuts Modal
         if self.shortcuts_open {
@@ -575,7 +830,7 @@ impl eframe::App for LuminaApp {
                 .open(&mut self.shortcuts_open)
                 .show(ctx, |ui| {
                     ui.label("Grid: Click select | Ctrl+Click multi | Shift+Click range | Ctrl+A all | Esc clear");
-                    ui.label("Grid: Double-Click / Enter open | Ctrl+Wheel zoom | Delete trash | Ctrl+Z undo");
+                    ui.label("Grid: Double-Click / Enter open | Ctrl+Wheel zoom | Ctrl+I import | Delete trash | Ctrl+Z undo");
                     ui.label("Viewer: Left / Right / Home / End navigate | I Inspector | L Favorite");
                     ui.label("Fullscreen: F11 / F / Double-Click | M Fit/Fill | F5 / Space Diaporama | Esc exit");
                 });
@@ -657,9 +912,9 @@ impl LuminaApp {
                         }
 
                         if selected {
-                            ui.painter().rect_stroke(rect, Rounding::same(8.0), Stroke::new(2.5, pal.accent));
+                            ui.painter().rect_stroke(rect, Rounding::same(8.0), Stroke::new(2.5_f32, pal.accent));
                         } else if resp.hovered() {
-                            ui.painter().rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.5, pal.text_tertiary));
+                            ui.painter().rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.5_f32, pal.text_tertiary));
                         }
 
                         if resp.double_clicked() {

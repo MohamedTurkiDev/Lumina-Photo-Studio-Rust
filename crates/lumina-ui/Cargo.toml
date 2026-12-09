@@ -7,6 +7,8 @@ edition.workspace = true
 lumina-core = { path = "../lumina-core" }
 lumina-db = { path = "../lumina-db" }
 lumina-media = { path = "../lumina-media" }
+lumina-ai = { path = "../lumina-ai" }
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+rfd = { version = "0.15", default-features = false }
 serde_json = { workspace = true }

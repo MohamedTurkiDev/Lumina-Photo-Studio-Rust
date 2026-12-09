@@ -60,17 +60,17 @@ pub fn apply_palette(ctx: &eframe::egui::Context, p: Palette) {
     visuals.extreme_bg_color = p.surface_alt;
     visuals.faint_bg_color = p.surface_alt;
     visuals.selection.bg_fill = p.accent_tint;
-    visuals.selection.stroke = Stroke::new(1.5, p.accent);
+    visuals.selection.stroke = Stroke::new(1.5_f32, p.accent);
     visuals.window_rounding = Rounding::same(12.0);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.inactive.bg_fill = p.surface_alt;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.inactive.rounding = Rounding::same(8.0);
     visuals.widgets.hovered.bg_fill = p.surface_hover;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.hovered.rounding = Rounding::same(8.0);
     visuals.widgets.active.bg_fill = p.accent;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.rounding = Rounding::same(8.0);
     ctx.set_visuals(visuals);
 }
