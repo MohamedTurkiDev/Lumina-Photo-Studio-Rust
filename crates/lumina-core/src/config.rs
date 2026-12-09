@@ -43,6 +43,7 @@ fn default_win_w() -> u32 { 1360 }
 fn default_win_h() -> u32 { 860 }
 fn default_grid_thumb() -> u32 { 180 }
 fn default_sort_order() -> String { "newest".into() }
+fn default_language() -> String { "en".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -99,6 +100,8 @@ pub struct AppConfig {
     pub grid_thumb_size: u32,
     #[serde(default = "default_sort_order")]
     pub sort_order: String,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppConfig {
@@ -132,6 +135,7 @@ impl Default for AppConfig {
             window_maximized: false,
             grid_thumb_size: default_grid_thumb(),
             sort_order: default_sort_order(),
+            language: default_language(),
         }
     }
 }

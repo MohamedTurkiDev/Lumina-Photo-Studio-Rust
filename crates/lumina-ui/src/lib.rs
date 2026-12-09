@@ -3,6 +3,7 @@ pub mod compare;
 pub mod creations_ui;
 pub mod duplicates_ui;
 pub mod editor_ui;
+pub mod i18n;
 pub mod icons;
 pub mod loader;
 pub mod locked_ui;

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use lumina_ai::OfflineModelRegistry;
 use lumina_core::ConfigManager;
 use lumina_db::{Database, MediaRepository};
@@ -13,13 +15,15 @@ fn main() {
             0
         };
         let models = OfflineModelRegistry::new(vec![mgr.models_dir.clone()]).list_available();
-        println!(
+        let line = format!(
             "SELF_CHECK_OK version={} data_dir={} live_active_media={} offline_models={}",
             env!("CARGO_PKG_VERSION"),
             mgr.data_dir.display(),
             live_count,
             models.len()
         );
+        let _ = std::fs::write(mgr.logs_dir.join("self_check.txt"), &line);
+        println!("{line}");
         return;
     }
 

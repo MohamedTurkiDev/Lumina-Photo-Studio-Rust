@@ -3,3 +3,6 @@ Cargo.lock
 *.pdb
 *.log
 *.tmp
+/dist
+/dist_installer
+/assets/packs

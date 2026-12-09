@@ -2,6 +2,7 @@ use crate::compare::{CompareAction, CompareState};
 use crate::creations_ui::CreationsState;
 use crate::duplicates_ui::{DuplicatesAction, DuplicatesCleanerState};
 use crate::editor_ui::{EditorAction, PhotoEditorState};
+use crate::i18n::Lang;
 use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
 use crate::locked_ui::LockedFolderState;
@@ -125,6 +126,7 @@ pub struct LuminaApp {
     search_query: String,
     granularity: String,
     dark_mode: bool,
+    lang: Lang,
     thumb_size: f32,
     shortcuts_open: bool,
     new_album_name: String,
@@ -153,6 +155,7 @@ impl LuminaApp {
 
         load_native_windows_font(&cc.egui_ctx);
         let dark_mode = cfg.config.theme != "light";
+        let lang = Lang::from_code(&cfg.config.language);
         apply_palette(&cc.egui_ctx, if dark_mode { DARK } else { LIGHT });
 
         let thumb_size = (cfg.config.grid_thumb_size as f32).clamp(110.0, 320.0);
@@ -192,6 +195,7 @@ impl LuminaApp {
             search_query: String::new(),
             granularity,
             dark_mode,
+            lang,
             thumb_size,
             shortcuts_open: false,
             new_album_name: String::new(),
@@ -617,7 +621,7 @@ impl eframe::App for LuminaApp {
                 .items
                 .get(self.viewer.index)
                 .and_then(|it| self.edits_repo.get_edit_params(it.id).ok().flatten());
-            match self.viewer.show(ctx, &self.items, &mut self.loader, &self.icons, pal, edit_json, &self.cfg.thumb_cache_dir) {
+            match self.viewer.show(ctx, &self.items, &mut self.loader, &self.icons, self.lang, pal, edit_json, &self.cfg.thumb_cache_dir) {
                 ViewerAction::ToggleFavorite(id, fav) => self.toggle_fav_ids(vec![id], fav),
                 ViewerAction::Trash(id) => self.trash_ids(vec![id]),
                 ViewerAction::SaveMetadata { id, location, notes } => {
@@ -699,7 +703,7 @@ impl eframe::App for LuminaApp {
                     for (hdr, entries) in nav_groups {
                         if !hdr.is_empty() {
                             ui.add_space(10.0);
-                            ui.label(egui::RichText::new(*hdr).size(10.5).strong().color(pal.text_tertiary));
+                            ui.label(egui::RichText::new(self.lang.t(hdr)).size(10.5).strong().color(pal.text_tertiary));
                             ui.add_space(2.0);
                         }
                         for &(sec, ico, lbl) in *entries {
@@ -708,7 +712,7 @@ impl eframe::App for LuminaApp {
                             } else {
                                 None
                             };
-                            if sidebar_row(ui, &self.icons, ico, lbl, badge, self.section == sec, pal) {
+                            if sidebar_row(ui, &self.icons, ico, self.lang.t(lbl), badge, self.section == sec, pal) {
                                 self.section = sec;
                                 self.active_album = None;
                                 self.active_person = None;
@@ -720,7 +724,7 @@ impl eframe::App for LuminaApp {
                     ui.add_space(14.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    if sidebar_row(ui, &self.icons, "settings", "Settings", None, self.section == NavSection::Settings, pal) {
+                    if sidebar_row(ui, &self.icons, "settings", self.lang.t("Settings"), None, self.section == NavSection::Settings, pal) {
                         self.section = NavSection::Settings;
                     }
                 });
@@ -742,15 +746,17 @@ impl eframe::App for LuminaApp {
                             .sum();
                         ui.label(
                             egui::RichText::new(format!(
-                                "{} items  ·  {} selected ({})",
+                                "{} {}  ·  {} {} ({})",
                                 self.items.len(),
+                                self.lang.t("items"),
                                 sel_count,
+                                self.lang.t("selected"),
                                 format_bytes(sel_bytes)
                             ))
                             .color(pal.text_secondary),
                         );
                     } else {
-                        ui.label(egui::RichText::new(format!("{} items", self.items.len())).color(pal.text_secondary));
+                        ui.label(egui::RichText::new(format!("{} {}", self.items.len(), self.lang.t("items"))).color(pal.text_secondary));
                     }
 
                     if let Some(task) = &self.active_task {
@@ -788,7 +794,14 @@ impl eframe::App for LuminaApp {
                         if self.icons.icon_btn(ui, "info", "?", pal.text).on_hover_text("Shortcuts (F1)").clicked() {
                             self.shortcuts_open = !self.shortcuts_open;
                         }
-                        if self.icons.icon_text_btn(ui, "play", "Slideshow", pal.text).on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
+                        let lang_lbl = if self.lang == Lang::Fr { "FR" } else { "EN" };
+                        if ui.button(egui::RichText::new(lang_lbl).strong()).on_hover_text("Switch Language (EN / FR)").clicked() {
+                            self.lang = self.lang.toggle();
+                            self.cfg.config.language = self.lang.code().into();
+                            let _ = self.cfg.save();
+                            self.notify(if self.lang == Lang::Fr { "Langue : Français" } else { "Language: English" });
+                        }
+                        if self.icons.icon_text_btn(ui, "play", self.lang.t("Slideshow"), pal.text).on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
                             self.viewer.open_at(0, true, ctx);
                         }
                     });
@@ -822,20 +835,20 @@ impl eframe::App for LuminaApp {
                             .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.strong(format!("{} selected", self.selected_ids.len()));
+                                    ui.strong(format!("{} {}", self.selected_ids.len(), self.lang.t("selected")));
                                     ui.separator();
                                     if self.section == NavSection::Trash {
-                                        if primary_button(ui, "Restore", pal).clicked() {
+                                        if primary_button(ui, self.lang.t("Restore"), pal).clicked() {
                                             do_restore = true;
                                         }
-                                        if ui.button("Delete Permanently").clicked() {
+                                        if ui.button(self.lang.t("Delete Permanently")).clicked() {
                                             do_perm_delete = true;
                                         }
                                     } else {
-                                        if self.icons.icon_text_btn(ui, "favorites", "Favorite", pal.text).clicked() {
+                                        if self.icons.icon_text_btn(ui, "favorites", self.lang.t("Favorite"), pal.text).clicked() {
                                             do_fav = true;
                                         }
-                                        ui.menu_button("+ Add to Album", |ui| {
+                                        ui.menu_button(self.lang.t("+ Add to Album"), |ui| {
                                             if self.albums.is_empty() {
                                                 ui.label("Create an album in Albums first");
                                             }
@@ -846,16 +859,16 @@ impl eframe::App for LuminaApp {
                                                 }
                                             }
                                         });
-                                        if self.active_album.is_some() && ui.button("Remove from Album").clicked() {
+                                        if self.active_album.is_some() && ui.button(self.lang.t("Remove from Album")).clicked() {
                                             remove_from_cur_album = true;
                                         }
-                                        if self.selected_ids.len() == 1 && self.icons.icon_text_btn(ui, "edit", "Edit", pal.text).clicked() {
+                                        if self.selected_ids.len() == 1 && self.icons.icon_text_btn(ui, "edit", self.lang.t("Edit"), pal.text).clicked() {
                                             do_edit = true;
                                         }
-                                        if (2..=4).contains(&self.selected_ids.len()) && self.icons.icon_text_btn(ui, "grid", "Compare", pal.text).clicked() {
+                                        if (2..=4).contains(&self.selected_ids.len()) && self.icons.icon_text_btn(ui, "grid", self.lang.t("Compare"), pal.text).clicked() {
                                             do_compare = true;
                                         }
-                                        if self.icons.icon_text_btn(ui, "trash", "Trash", pal.danger).clicked() {
+                                        if self.icons.icon_text_btn(ui, "trash", self.lang.t("Trash"), pal.danger).clicked() {
                                             do_trash = true;
                                         }
                                     }
@@ -944,15 +957,15 @@ impl eframe::App for LuminaApp {
                     } else if let Some(loc) = &self.active_place_label {
                         format!("Place: {loc}")
                     } else {
-                        self.section.title().to_string()
+                        self.lang.t(self.section.title()).to_string()
                     };
                     ui.label(egui::RichText::new(heading).size(26.0).strong());
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.icons.primary_icon_btn(ui, "import", "Import", pal).on_hover_text("Import Folder (Ctrl+I)").clicked() {
+                        if self.icons.primary_icon_btn(ui, "import", self.lang.t("Import"), pal).on_hover_text("Import Folder (Ctrl+I)").clicked() {
                             self.start_import_folder(ctx);
                         }
-                        if self.icons.icon_text_btn(ui, "grid", "Duplicates", pal.text).clicked() {
+                        if self.icons.icon_text_btn(ui, "grid", self.lang.t("Duplicates"), pal.text).clicked() {
                             self.open_duplicates_scan();
                         }
                         if self.icons.icon_btn(ui, if self.dark_mode { "sun" } else { "moon" }, "Theme", pal.text).on_hover_text(if self.dark_mode { "Switch to Light Mode" } else { "Switch to Dark Mode" }).clicked() {
@@ -965,7 +978,7 @@ impl eframe::App for LuminaApp {
                         if matches!(self.section, NavSection::Photos | NavSection::Recent) && self.active_place_label.is_none() {
                             ui.add_space(6.0);
                             for (code, label) in [("day", "Days"), ("month", "Months"), ("year", "Years")] {
-                                if chip_button(ui, label, self.granularity == code, pal) {
+                                if chip_button(ui, self.lang.t(label), self.granularity == code, pal) {
                                     self.granularity = code.into();
                                     self.cfg.config.default_view_mode = code.into();
                                     let _ = self.cfg.save();
@@ -995,7 +1008,7 @@ impl eframe::App for LuminaApp {
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        egui::RichText::new(format!("{} results", self.items.len()))
+                                        egui::RichText::new(format!("{} {}", self.items.len(), self.lang.t("results")))
                                             .strong()
                                             .color(pal.accent),
                                     );
@@ -1004,7 +1017,7 @@ impl eframe::App for LuminaApp {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 for chip in ["All", "Photos", "Videos", "Favorites"] {
-                                    if chip_button(ui, chip, self.search_filter_chip == chip, pal) {
+                                    if chip_button(ui, self.lang.t(chip), self.search_filter_chip == chip, pal) {
                                         self.search_filter_chip = chip.into();
                                         self.run_search();
                                     }
@@ -1018,7 +1031,7 @@ impl eframe::App for LuminaApp {
                     NavSection::Documents => {
                         ui.horizontal(|ui| {
                             for cat in ["All", "Receipt", "ID", "Note", "Screenshot"] {
-                                if chip_button(ui, cat, self.doc_category == cat, pal) {
+                                if chip_button(ui, self.lang.t(cat), self.doc_category == cat, pal) {
                                     self.doc_category = cat.into();
                                     self.reload_current_section();
                                 }
@@ -1044,7 +1057,7 @@ impl eframe::App for LuminaApp {
                                     .hint_text("New album name...")
                                     .desired_width(240.0),
                             );
-                            if primary_button(ui, "+ Create Album", pal).clicked() && !self.new_album_name.trim().is_empty() {
+                            if primary_button(ui, self.lang.t("+ Create Album"), pal).clicked() && !self.new_album_name.trim().is_empty() {
                                 let name = self.new_album_name.trim().to_string();
                                 let _ = self.media_repo.create_album(&name, "");
                                 self.new_album_name.clear();
@@ -1198,7 +1211,7 @@ impl eframe::App for LuminaApp {
                                         .hint_text("Name this person...")
                                         .desired_width(220.0),
                                 );
-                                if primary_button(ui, "Save Name", pal).clicked() && !self.rename_person_draft.trim().is_empty() {
+                                if primary_button(ui, self.lang.t("Save Name"), pal).clicked() && !self.rename_person_draft.trim().is_empty() {
                                     let _ = self.people_repo.rename_person(p.id, &self.rename_person_draft);
                                     let mut updated = p;
                                     updated.name = Some(self.rename_person_draft.trim().to_string());
@@ -1212,7 +1225,7 @@ impl eframe::App for LuminaApp {
                     }
 
                     NavSection::Events => {
-                        if primary_button(ui, "Detect Events from Library", pal).clicked() {
+                        if primary_button(ui, self.lang.t("Detect Events from Library"), pal).clicked() {
                             let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
                             let found = detect_and_save_events(&all, &self.events_repo);
                             self.notify(format!("Detected {} event cluster(s)", found.len()));
@@ -1232,7 +1245,7 @@ impl eframe::App for LuminaApp {
                                             ui.label(egui::RichText::new(format!("{} to {}  ·  {}", ev.start_date, ev.end_date, ev.status)).small().color(pal.text_secondary));
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ev.status == "suggested" && primary_button(ui, "Confirm", pal).clicked() {
+                                            if ev.status == "suggested" && primary_button(ui, self.lang.t("Confirm"), pal).clicked() {
                                                 confirm_id = Some(ev.id);
                                             }
                                         });
@@ -1287,7 +1300,7 @@ impl eframe::App for LuminaApp {
                                                     ui.label(egui::RichText::new(&m.subtitle).small().color(pal.text_secondary));
                                                 });
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                    if primary_button(ui, "Play", pal).clicked() {
+                                                    if primary_button(ui, self.lang.t("Play"), pal).clicked() {
                                                         play_mem = Some(m.media_ids.clone());
                                                     }
                                                 });
@@ -1335,23 +1348,38 @@ impl eframe::App for LuminaApp {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.set_max_width(760.0);
                             apple_card(pal).show(ui, |ui| {
-                                ui.strong("Appearance & Viewer");
+                                ui.strong(self.lang.t("Appearance & Language"));
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Theme:");
-                                    if chip_button(ui, "Dark", self.dark_mode, pal) {
+                                    ui.label(self.lang.t("Theme:"));
+                                    if chip_button(ui, self.lang.t("Dark"), self.dark_mode, pal) {
                                         self.dark_mode = true;
                                         self.cfg.config.theme = "dark".into();
                                         apply_palette(ctx, DARK);
                                     }
-                                    if chip_button(ui, "Light", !self.dark_mode, pal) {
+                                    if chip_button(ui, self.lang.t("Light"), !self.dark_mode, pal) {
                                         self.dark_mode = false;
                                         self.cfg.config.theme = "light".into();
                                         apply_palette(ctx, LIGHT);
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Diaporama Speed:");
+                                    ui.label(self.lang.t("Language:"));
+                                    if chip_button(ui, "English", self.lang == Lang::En, pal) {
+                                        self.lang = Lang::En;
+                                        self.cfg.config.language = "en".into();
+                                        let _ = self.cfg.save();
+                                        self.notify("Language: English");
+                                    }
+                                    if chip_button(ui, "Français", self.lang == Lang::Fr, pal) {
+                                        self.lang = Lang::Fr;
+                                        self.cfg.config.language = "fr".into();
+                                        let _ = self.cfg.save();
+                                        self.notify("Langue : Français");
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(self.lang.t("Diaporama Speed:"));
                                     for sec in [3u32, 5, 8] {
                                         if chip_button(ui, &format!("{sec}s"), self.cfg.config.slideshow_interval_sec == sec, pal) {
                                             self.cfg.config.slideshow_interval_sec = sec;
@@ -1362,12 +1390,12 @@ impl eframe::App for LuminaApp {
                             });
                             ui.add_space(10.0);
                             apple_card(pal).show(ui, |ui| {
-                                ui.strong("Library & Import");
+                                ui.strong(self.lang.t("Library & Import"));
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Default Import Mode:");
+                                    ui.label(self.lang.t("Default Import Mode:"));
                                     for (m, lbl) in [("index", "Index in Place"), ("copy", "Copy to Managed Library")] {
-                                        if chip_button(ui, lbl, self.cfg.config.default_import_mode == m, pal) {
+                                        if chip_button(ui, self.lang.t(lbl), self.cfg.config.default_import_mode == m, pal) {
                                             self.cfg.config.default_import_mode = m.into();
                                         }
                                     }
@@ -1377,28 +1405,28 @@ impl eframe::App for LuminaApp {
                             });
                             ui.add_space(10.0);
                             apple_card(pal).show(ui, |ui| {
-                                ui.strong("Security & Verified Backups");
+                                ui.strong(self.lang.t("Security & Verified Backups"));
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label("Locked Folder Auto-Lock (minutes):");
+                                    ui.label(self.lang.t("Locked Folder Auto-Lock (minutes):"));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.add(egui::Slider::new(&mut self.cfg.config.vault_auto_lock_minutes, 1..=30));
                                     });
                                 });
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
-                                    if primary_button(ui, "Save Preferences", pal).clicked() {
+                                    if primary_button(ui, self.lang.t("Save Preferences"), pal).clicked() {
                                         let _ = self.cfg.save();
                                         self.notify("Settings saved to config.json");
                                     }
-                                    if ui.button("Create Verified Backup Now").clicked() {
+                                    if ui.button(self.lang.t("Create Verified Backup Now")).clicked() {
                                         let bdir = PathBuf::from(&self.cfg.config.backup_dir);
                                         match create_verified_backup(&self.cfg, &bdir, true) {
                                             Ok(s) => self.notify(format!("Verified backup ({} files, {})", s.file_count, format_bytes(s.total_bytes))),
                                             Err(e) => self.notify(format!("Backup error: {e}")),
                                         }
                                     }
-                                    if ui.button("Open Data Folder").clicked() {
+                                    if ui.button(self.lang.t("Open Data Folder")).clicked() {
                                         let _ = reveal_in_explorer(&self.cfg.db_path);
                                     }
                                 });
@@ -1440,14 +1468,14 @@ impl LuminaApp {
                     let msg = if self.section == NavSection::Search && !self.search_query.trim().is_empty() {
                         format!("No photos matched \"{}\"", self.search_query.trim())
                     } else if self.active_album.is_some() {
-                        "This album is empty. Select photos in Photos and click '+ Add to Album'.".into()
+                        self.lang.t("This album is empty. Select photos in Photos and click '+ Add to Album'.").into()
                     } else {
-                        "No items in this view.".into()
+                        self.lang.t("No items in this view.").into()
                     };
                     ui.add(egui::Label::new(egui::RichText::new(msg).size(15.0).color(pal.text_secondary)).selectable(false));
                     if self.section == NavSection::Search && !self.search_query.trim().is_empty() {
                         ui.add_space(10.0);
-                        if primary_button(ui, "Clear Search", pal).clicked() {
+                        if primary_button(ui, self.lang.t("Clear Search"), pal).clicked() {
                             clear_search = true;
                         }
                     }
@@ -1577,20 +1605,20 @@ impl LuminaApp {
                         };
 
                         resp.context_menu(|ui| {
-                            if ui.button("Open").clicked() {
+                            if ui.button(self.lang.t("Open")).clicked() {
                                 open_idx = Some(idx);
                                 ui.close_menu();
                             }
-                            if !is_video && ui.button("Edit Photo (E)").clicked() {
+                            if !is_video && ui.button(self.lang.t("Edit Photo (E)")).clicked() {
                                 edit_idx = Some(idx);
                                 ui.close_menu();
                             }
-                            if ui.button(if is_fav { "Remove Favorite" } else { "Favorite" }).clicked() {
+                            if ui.button(if is_fav { self.lang.t("Remove Favorite") } else { self.lang.t("Favorite") }).clicked() {
                                 fav_action = Some((target_ids(), !is_fav));
                                 ui.close_menu();
                             }
                             if !in_trash {
-                                ui.menu_button("Add to Album >", |ui| {
+                                ui.menu_button(self.lang.t("Add to Album >"), |ui| {
                                     if albums_snap.is_empty() {
                                         ui.label("No albums yet");
                                     }
@@ -1602,26 +1630,26 @@ impl LuminaApp {
                                     }
                                 });
                             }
-                            if in_album && ui.button("Remove from Album").clicked() {
+                            if in_album && ui.button(self.lang.t("Remove from Album")).clicked() {
                                 album_rm_action = Some(target_ids());
                                 ui.close_menu();
                             }
                             ui.separator();
-                            if ui.button("Reveal in Explorer").clicked() {
+                            if ui.button(self.lang.t("Reveal in Explorer")).clicked() {
                                 reveal_action = Some(file_path.clone());
                                 ui.close_menu();
                             }
-                            if !is_video && ui.button("Set as Wallpaper").clicked() {
+                            if !is_video && ui.button(self.lang.t("Set as Wallpaper")).clicked() {
                                 wallpaper_action = Some(file_path.clone());
                                 ui.close_menu();
                             }
                             ui.separator();
                             if in_trash {
-                                if ui.button("Restore from Trash").clicked() {
+                                if ui.button(self.lang.t("Restore from Trash")).clicked() {
                                     restore_action = Some(target_ids());
                                     ui.close_menu();
                                 }
-                            } else if ui.button("Move to Trash").clicked() {
+                            } else if ui.button(self.lang.t("Move to Trash")).clicked() {
                                 trash_action = Some(target_ids());
                                 ui.close_menu();
                             }

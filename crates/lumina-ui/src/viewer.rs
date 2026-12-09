@@ -1,3 +1,4 @@
+use crate::i18n::Lang;
 use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
@@ -104,6 +105,7 @@ impl ViewerState {
         items: &[MediaItem],
         loader: &mut ImageLoader,
         icons: &IconAtlas,
+        lang: Lang,
         pal: Palette,
         edit_json: Option<String>,
         thumb_cache_dir: &std::path::Path,
@@ -225,7 +227,7 @@ impl ViewerState {
                 .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(14.0))
                 .show(ctx, |ui| {
                     apple_card(pal).show(ui, |ui| {
-                        ui.heading("Photo Info");
+                        ui.heading(lang.t("Photo Info"));
                         ui.add_space(6.0);
                         let dims = match (item.width, item.height) {
                             (Some(w), Some(h)) => format!("{w} x {h}"),
@@ -250,7 +252,7 @@ impl ViewerState {
                         ui.label(egui::RichText::new("Notes").small().color(pal.text_secondary));
                         ui.add(egui::TextEdit::multiline(&mut self.notes_draft).desired_rows(3));
                         ui.add_space(8.0);
-                        if primary_button(ui, "Save Details", pal).clicked() {
+                        if primary_button(ui, lang.t("Save Details"), pal).clicked() {
                             action = ViewerAction::SaveMetadata {
                                 id: item_id,
                                 location: self.loc_draft.trim().to_string(),
@@ -275,14 +277,14 @@ impl ViewerState {
                 .exact_height(52.0)
                 .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
                 .show(ctx, |ui| {
-                    self.draw_top_bar(ui, item, items.len(), &mut action, ctx, icons, pal, false);
+                    self.draw_top_bar(ui, item, items.len(), &mut action, ctx, icons, lang, pal, false);
                 });
 
             egui::TopBottomPanel::bottom("viewer_bottom_dock")
                 .exact_height(106.0)
                 .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 6.0)))
                 .show(ctx, |ui| {
-                    self.draw_centered_pill(ui, items.len(), ctx, icons, pal, false);
+                    self.draw_centered_pill(ui, items.len(), ctx, icons, lang, pal, false);
                     ui.add_space(6.0);
                     self.draw_filmstrip(ui, items, loader, thumb_cache_dir, pal);
                 });
@@ -336,7 +338,7 @@ impl ViewerState {
                     ui.painter().rect_filled(top_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 224));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(top_rect.shrink2(Vec2::new(18.0, 8.0))));
                     Self::apply_dark_glass_visuals(&mut child);
-                    self.draw_top_bar(&mut child, item, items.len(), &mut action, ctx, icons, pal, true);
+                    self.draw_top_bar(&mut child, item, items.len(), &mut action, ctx, icons, lang, pal, true);
                 }
 
                 if self.fullscreen && show_bottom {
@@ -348,7 +350,7 @@ impl ViewerState {
                     ui.painter().rect_filled(bot_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 228));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bot_rect.shrink2(Vec2::new(16.0, 8.0))));
                     Self::apply_dark_glass_visuals(&mut child);
-                    self.draw_centered_pill(&mut child, items.len(), ctx, icons, pal, true);
+                    self.draw_centered_pill(&mut child, items.len(), ctx, icons, lang, pal, true);
                     child.add_space(6.0);
                     self.draw_filmstrip(&mut child, items, loader, thumb_cache_dir, pal);
                 }
@@ -401,12 +403,13 @@ impl ViewerState {
         action: &mut ViewerAction,
         ctx: &egui::Context,
         icons: &IconAtlas,
+        lang: Lang,
         pal: Palette,
         dark_glass: bool,
     ) {
         let tint = if dark_glass { Color32::WHITE } else { pal.text };
         ui.horizontal_centered(|ui| {
-            if icons.icon_text_btn(ui, "chevron_left", "Back", tint).clicked() {
+            if icons.icon_text_btn(ui, "chevron_left", lang.t("Back"), tint).clicked() {
                 if self.fullscreen {
                     self.set_fullscreen(false, ctx);
                 } else {
@@ -421,17 +424,17 @@ impl ViewerState {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.fullscreen {
-                    if icons.icon_text_btn(ui, "info", "Info", if self.inspector_open { pal.accent } else { tint }).clicked() {
+                    if icons.icon_text_btn(ui, "info", lang.t("Info"), if self.inspector_open { pal.accent } else { tint }).clicked() {
                         self.inspector_open = !self.inspector_open;
                     }
-                } else if ui.button("Exit Fullscreen (Esc)").clicked() {
+                } else if ui.button(lang.t("Exit Fullscreen (Esc)")).clicked() {
                     self.set_fullscreen(false, ctx);
                 }
-                if !self.fullscreen && item.media_type == "photo" && icons.icon_text_btn(ui, "edit", "Edit", tint).clicked() {
+                if !self.fullscreen && item.media_type == "photo" && icons.icon_text_btn(ui, "edit", lang.t("Edit"), tint).clicked() {
                     *action = ViewerAction::OpenEditor(item.id);
                 }
                 let fav_tint = if item.is_favorite { Color32::from_rgb(255, 70, 90) } else { tint };
-                if icons.icon_text_btn(ui, "favorites", if item.is_favorite { "Favorited" } else { "Favorite" }, fav_tint).clicked() {
+                if icons.icon_text_btn(ui, "favorites", if item.is_favorite { lang.t("Favorited") } else { lang.t("Favorite") }, fav_tint).clicked() {
                     *action = ViewerAction::ToggleFavorite(item.id, !item.is_favorite);
                 }
             });
@@ -444,6 +447,7 @@ impl ViewerState {
         total: usize,
         ctx: &egui::Context,
         icons: &IconAtlas,
+        lang: Lang,
         pal: Palette,
         dark_glass: bool,
     ) {
@@ -476,7 +480,7 @@ impl ViewerState {
                             self.index = (self.index + 1) % total;
                         }
                         ui.separator();
-                        let (s_ico, s_txt) = if self.diaporama_active { ("pause", "Pause") } else { ("play", "Diaporama") };
+                        let (s_ico, s_txt) = if self.diaporama_active { ("pause", lang.t("Pause")) } else { ("play", lang.t("Diaporama")) };
                         if icons.icon_text_btn(ui, s_ico, s_txt, tint).on_hover_text("Slideshow (F5 / Space)").clicked() {
                             self.diaporama_active = !self.diaporama_active;
                             self.last_slide_tick = Instant::now();
@@ -494,19 +498,19 @@ impl ViewerState {
                         if icons.icon_btn(ui, "zoom_in", "+", tint).on_hover_text("Zoom In").clicked() {
                             self.zoom = (self.zoom * 1.25).min(8.0);
                         }
-                        if ui.button("Fit").on_hover_text("Reset zoom (0)").clicked() {
+                        if ui.button(lang.t("Fit")).on_hover_text("Reset zoom (0)").clicked() {
                             self.zoom = 1.0;
                             self.pan = Vec2::ZERO;
                             self.fill_mode = false;
                         }
-                        let fill_btn = if self.fill_mode { egui::Button::new(egui::RichText::new("Fill").color(Color32::WHITE).strong()).fill(pal.accent).stroke(Stroke::NONE) } else { egui::Button::new(egui::RichText::new("Fill").color(tint)) };
+                        let fill_btn = if self.fill_mode { egui::Button::new(egui::RichText::new(lang.t("Fill")).color(Color32::WHITE).strong()).fill(pal.accent).stroke(Stroke::NONE) } else { egui::Button::new(egui::RichText::new(lang.t("Fill")).color(tint)) };
                         if ui.add(fill_btn.rounding(Rounding::same(8.0))).on_hover_text("Toggle Fit/Fill (M)").clicked() {
                             self.fill_mode = !self.fill_mode;
                             self.zoom = 1.0;
                             self.pan = Vec2::ZERO;
                         }
                         ui.separator();
-                        if icons.icon_text_btn(ui, "fullscreen", if self.fullscreen { "Windowed" } else { "Fullscreen" }, tint).on_hover_text("F11").clicked() {
+                        if icons.icon_text_btn(ui, "fullscreen", if self.fullscreen { lang.t("Windowed") } else { lang.t("Fullscreen") }, tint).on_hover_text("F11").clicked() {
                             self.set_fullscreen(!self.fullscreen, ctx);
                         }
                     });
