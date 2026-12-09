@@ -6,6 +6,7 @@ pub mod media_repo;
 pub mod migrations;
 pub mod people_repo;
 pub mod search_repo;
+pub mod vault_repo;
 
 pub use connection::Database;
 pub use edits_repo::EditsRepository;
@@ -15,6 +16,7 @@ pub use media_repo::{Album, LibraryScope, MediaItem, MediaRepository, NewMediaIt
 pub use migrations::run_migrations;
 pub use people_repo::{decode_vec_f32, encode_vec_f32, PeopleRepository, PersonRecord};
 pub use search_repo::{cosine_similarity, haversine_km, SearchAndPlacesRepository};
+pub use vault_repo::{VaultItemRow, VaultRepository};
 
 #[cfg(test)]
 mod tests {

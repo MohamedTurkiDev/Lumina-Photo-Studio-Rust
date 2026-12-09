@@ -13,6 +13,7 @@ pub enum ViewerAction {
     SaveMetadata { id: i64, location: String, notes: String },
     Reveal(String),
     SetWallpaper(String),
+    OpenEditor(i64),
 }
 
 pub struct ViewerState {
@@ -185,6 +186,8 @@ impl ViewerState {
                     self.fill_mode = false;
                 } else if i.key_pressed(Key::Num1) {
                     self.zoom = 2.0;
+                } else if i.key_pressed(Key::E) && !i.modifiers.ctrl {
+                    action = ViewerAction::OpenEditor(item_id);
                 } else if i.key_pressed(Key::L) && !i.modifiers.ctrl {
                     action = ViewerAction::ToggleFavorite(item_id, !item_fav);
                 } else if i.key_pressed(Key::Delete) {
@@ -382,6 +385,9 @@ impl ViewerState {
                     }
                 } else if ui.button("Exit Fullscreen (Esc)").clicked() {
                     self.set_fullscreen(false, ctx);
+                }
+                if !self.fullscreen && item.media_type == "photo" && ui.button("Edit (E)").clicked() {
+                    *action = ViewerAction::OpenEditor(item.id);
                 }
                 let fav_lbl = if item.is_favorite { "♥ Favorited" } else { "♡ Favorite" };
                 if ui.button(fav_lbl).clicked() {

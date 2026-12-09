@@ -1,4 +1,7 @@
+use crate::compare::{CompareAction, CompareState};
+use crate::editor_ui::{EditorAction, PhotoEditorState};
 use crate::loader::ImageLoader;
+use crate::locked_ui::LockedFolderState;
 use crate::tokens::{apply_palette, DARK, FOOTER_HEIGHT, GRID_GAP, LIGHT, SIDEBAR_WIDTH};
 use crate::viewer::{ViewerAction, ViewerState};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
@@ -9,7 +12,7 @@ use lumina_ai::{
 use lumina_core::{format_bytes, reveal_in_explorer, set_as_desktop_wallpaper, ConfigManager, UndoEntry, UndoManager};
 use lumina_db::{
     run_migrations, Album, Database, EditsRepository, EventRecord, EventsAndMemoriesRepository,
-    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, SearchAndPlacesRepository,
+    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, SearchAndPlacesRepository, VaultRepository,
 };
 use lumina_media::{MediaImportEngine, ThumbnailEngine};
 use std::collections::HashSet;
@@ -109,6 +112,9 @@ pub struct LuminaApp {
     toast: Option<(String, std::time::Instant)>,
     active_task: Option<ActiveTask>,
     viewer: ViewerState,
+    editor: PhotoEditorState,
+    compare: CompareState,
+    locked: LockedFolderState,
     model_count: usize,
 }
 
@@ -122,7 +128,8 @@ impl LuminaApp {
         let edits_repo = EditsRepository::new(db.clone());
         let people_repo = PeopleRepository::new(db.clone());
         let search_repo = SearchAndPlacesRepository::new(db.clone());
-        let events_repo = EventsAndMemoriesRepository::new(db);
+        let events_repo = EventsAndMemoriesRepository::new(db.clone());
+        let vault_repo = VaultRepository::new(db);
 
         let dark_mode = cfg.config.theme != "light";
         apply_palette(&cc.egui_ctx, if dark_mode { DARK } else { LIGHT });
@@ -131,6 +138,8 @@ impl LuminaApp {
         let interval = cfg.config.slideshow_interval_sec;
         let granularity = cfg.config.default_view_mode.clone();
         let model_count = OfflineModelRegistry::new(vec![cfg.models_dir.clone()]).list_available().len();
+
+        let vault_dir = cfg.vault_dir.clone();
 
         let mut app = Self {
             cfg,
@@ -161,6 +170,9 @@ impl LuminaApp {
             toast: None,
             active_task: None,
             viewer: ViewerState::new(interval),
+            editor: PhotoEditorState::new(cc.egui_ctx.clone()),
+            compare: CompareState::default(),
+            locked: LockedFolderState::new(vault_dir, vault_repo),
             model_count,
         };
         app.reload_current_section();
@@ -409,11 +421,17 @@ impl LuminaApp {
             return;
         }
         let mut trigger_import = false;
+        let mut trigger_compare = false;
+        let mut trigger_edit = false;
         ctx.input(|i| {
             if i.key_pressed(Key::F1) {
                 self.shortcuts_open = !self.shortcuts_open;
             } else if i.modifiers.ctrl && i.key_pressed(Key::I) {
                 trigger_import = true;
+            } else if i.key_pressed(Key::C) && !i.modifiers.ctrl {
+                trigger_compare = true;
+            } else if i.key_pressed(Key::E) && !i.modifiers.ctrl {
+                trigger_edit = true;
             } else if i.modifiers.ctrl && i.key_pressed(Key::A) {
                 self.selected_ids = self.items.iter().map(|m| m.id).collect();
             } else if i.key_pressed(Key::Escape) {
@@ -448,6 +466,21 @@ impl LuminaApp {
         if trigger_import {
             self.start_import_folder(ctx);
         }
+        if trigger_compare {
+            let sel: Vec<MediaItem> = self.items.iter().filter(|m| self.selected_ids.contains(&m.id)).cloned().collect();
+            if sel.len() >= 2 {
+                self.compare.open_items(sel, ctx);
+            } else {
+                self.notify("Select 2 to 4 photos first, then press C to compare");
+            }
+        }
+        if trigger_edit {
+            let target = self.items.iter().find(|m| self.selected_ids.contains(&m.id) && m.media_type == "photo").cloned();
+            if let Some(it) = target {
+                let ej = self.edits_repo.get_edit_params(it.id).ok().flatten();
+                self.editor.open_for(&it, ej, ctx);
+            }
+        }
     }
 }
 
@@ -455,7 +488,34 @@ impl eframe::App for LuminaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.loader.poll(ctx);
         self.poll_active_task();
+        self.locked.check_auto_lock(self.cfg.config.vault_auto_lock_minutes);
         let pal = if self.dark_mode { DARK } else { LIGHT };
+
+        if self.editor.open {
+            match self.editor.show(ctx, pal) {
+                EditorAction::Saved { media_id, recipe_json } => {
+                    if let Some(j) = recipe_json {
+                        let _ = self.edits_repo.save_edit_params(media_id, &j);
+                    } else {
+                        let _ = self.edits_repo.delete_edit_params(media_id);
+                    }
+                    self.loader.full_texture = None;
+                    self.notify("Non-destructive edits saved");
+                }
+                EditorAction::Exported(p) => self.notify(format!("Exported edited copy to {p}")),
+                EditorAction::Close | EditorAction::None => {}
+            }
+            return;
+        }
+
+        if self.compare.open {
+            match self.compare.show(ctx, pal) {
+                CompareAction::ToggleFavorite(id, fav) => self.toggle_fav_ids(vec![id], fav),
+                CompareAction::Trash(id) => self.trash_ids(vec![id]),
+                CompareAction::Close | CompareAction::None => {}
+            }
+            return;
+        }
 
         if self.viewer.open {
             let edit_json = self
@@ -477,6 +537,12 @@ impl eframe::App for LuminaApp {
                     match set_as_desktop_wallpaper(std::path::Path::new(&path)) {
                         Ok(_) => self.notify("Desktop wallpaper updated"),
                         Err(e) => self.notify(format!("Wallpaper error: {e}")),
+                    }
+                }
+                ViewerAction::OpenEditor(id) => {
+                    if let Some(it) = self.items.iter().find(|m| m.id == id).cloned() {
+                        let ej = self.edits_repo.get_edit_params(id).ok().flatten();
+                        self.editor.open_for(&it, ej, ctx);
                     }
                 }
                 ViewerAction::Close | ViewerAction::None => {}
@@ -782,6 +848,7 @@ impl eframe::App for LuminaApp {
                             }
                         }
                     }
+                    NavSection::Locked => self.locked.show(ui, ctx, pal),
                     _ => self.draw_virtual_photo_grid(ui, ctx, pal),
                 }
             });
@@ -831,7 +898,7 @@ impl eframe::App for LuminaApp {
                 .show(ctx, |ui| {
                     ui.label("Grid: Click select | Ctrl+Click multi | Shift+Click range | Ctrl+A all | Esc clear");
                     ui.label("Grid: Double-Click / Enter open | Ctrl+Wheel zoom | Ctrl+I import | Delete trash | Ctrl+Z undo");
-                    ui.label("Viewer: Left / Right / Home / End navigate | I Inspector | L Favorite");
+                    ui.label("Viewer: Left / Right / Home / End navigate | I Inspector | E Edit Photo | C Compare (2-4) | L Favorite");
                     ui.label("Fullscreen: F11 / F / Double-Click | M Fit/Fill | F5 / Space Diaporama | Esc exit");
                 });
         }

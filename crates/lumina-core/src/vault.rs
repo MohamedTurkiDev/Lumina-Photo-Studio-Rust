@@ -221,4 +221,30 @@ impl LockedVaultEngine {
         self.touch_activity();
         Ok(plain)
     }
+    pub fn encrypt_raw(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<([u8; 12], Vec<u8>)> {
+        let dek = *self.require_key()?;
+        let mut nonce = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let cipher = Aes256Gcm::new_from_slice(&dek)
+            .map_err(|_| LuminaError::Platform("Invalid DEK".into()))?;
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+            .map_err(|_| LuminaError::Platform("AES-GCM encrypt_raw failed".into()))?;
+        self.touch_activity();
+        Ok((nonce, ct))
+    }
+
+    pub fn decrypt_raw(&mut self, nonce: &[u8], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+        let dek = *self.require_key()?;
+        if nonce.len() != 12 {
+            return Err(LuminaError::InvalidInput("Invalid 12-byte nonce".into()));
+        }
+        let cipher = Aes256Gcm::new_from_slice(&dek)
+            .map_err(|_| LuminaError::Platform("Invalid DEK".into()))?;
+        let plain = cipher
+            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
+            .map_err(|_| LuminaError::InvalidInput("Vault metadata decryption failed".into()))?;
+        self.touch_activity();
+        Ok(plain)
+    }
 }

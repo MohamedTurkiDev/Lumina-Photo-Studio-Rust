@@ -1,5 +1,8 @@
 pub mod app;
+pub mod compare;
+pub mod editor_ui;
 pub mod loader;
+pub mod locked_ui;
 pub mod tokens;
 pub mod viewer;
 
