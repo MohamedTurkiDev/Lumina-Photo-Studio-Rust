@@ -230,6 +230,13 @@ impl Lang {
             (Self::Fr, "Update check failed") => "\u{00c9}chec de la v\u{00e9}rification",
             (Self::Fr, "Download Installer") => "T\u{00e9}l\u{00e9}charger l'installeur",
 
+            // v1.6.0 Video Player & Quick Viewer
+            (Self::Fr, "Open Library") => "Ouvrir la biblioth\u{00e8}que",
+            (Self::Fr, "External Player") => "Lecteur externe",
+            (Self::Fr, "Mute") => "Muet",
+            (Self::Fr, "Unmute") => "Son",
+            (Self::Fr, "FFmpeg not found - click External Player to watch") => "FFmpeg introuvable - cliquez sur Lecteur externe pour lire",
+
             _ => key,
         }
     }

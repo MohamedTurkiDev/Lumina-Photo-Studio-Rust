@@ -2,8 +2,9 @@ use crate::i18n::Lang;
 use crate::icons::{cover_uv, IconAtlas};
 use crate::loader::ImageLoader;
 use crate::tokens::{apple_card, primary_button, Palette};
+use crate::video_player::{format_mmss, InlineVideoPlayer};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand};
-use lumina_core::format_bytes;
+use lumina_core::{format_bytes, open_external_url};
 use lumina_db::MediaItem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -36,6 +37,7 @@ pub struct ViewerState {
     pub notes_draft: String,
     pub loaded_meta_id: i64,
     last_pill_w: f32,
+    video: InlineVideoPlayer,
 }
 
 impl ViewerState {
@@ -58,6 +60,7 @@ impl ViewerState {
             notes_draft: String::new(),
             loaded_meta_id: -1,
             last_pill_w: 440.0,
+            video: InlineVideoPlayer::default(),
         }
     }
 
@@ -111,6 +114,7 @@ impl ViewerState {
         thumb_cache_dir: &std::path::Path,
     ) -> ViewerAction {
         if !self.open || items.is_empty() {
+            self.video.stop();
             self.open = false;
             return ViewerAction::None;
         }
@@ -121,6 +125,7 @@ impl ViewerState {
         let item_id = item.id;
         let item_fav = item.is_favorite;
         let item_path = item.file_path.clone();
+        let is_video = item.media_type == "video";
 
         if self.loaded_meta_id != item_id {
             self.loc_draft = item.location_label.clone().unwrap_or_default();
@@ -137,12 +142,19 @@ impl ViewerState {
             .filter(|p| p.exists())
             .unwrap_or_else(|| PathBuf::from(&item_path));
         let _ = loader.get_or_request_thumb(item_id, fallback_thumb_path);
-        loader.request_full(item_id, item_path.clone().into(), edit_json, item.orientation);
+
+        if is_video {
+            self.video.ensure_loaded(std::path::Path::new(&item_path), ctx);
+            self.video.poll(ctx);
+        } else {
+            self.video.stop();
+            loader.request_full(item_id, item_path.clone().into(), edit_json, item.orientation);
+        }
 
         let mut action = ViewerAction::None;
         let typing = ctx.wants_keyboard_input();
 
-        if self.diaporama_active {
+        if self.diaporama_active && !is_video {
             if self.last_slide_tick.elapsed() >= Duration::from_secs(u64::from(self.interval_sec)) {
                 self.index = (self.index + 1) % items.len();
                 self.last_slide_tick = Instant::now();
@@ -156,8 +168,9 @@ impl ViewerState {
             self.last_mouse_move = Instant::now();
         }
 
-        // CRITICAL: Never call ctx.send_viewport_cmd() inside ctx.input() (causes RwLock deadlock!)
         let mut req_fullscreen: Option<bool> = None;
+        let mut req_toggle_video = false;
+        let mut req_close = false;
         if !typing {
             ctx.input(|i| {
                 if i.key_pressed(Key::ArrowRight) && items.len() > 1 {
@@ -177,12 +190,13 @@ impl ViewerState {
                     if self.fullscreen {
                         req_fullscreen = Some(false);
                     } else {
-                        self.open = false;
-                        action = ViewerAction::Close;
+                        req_close = true;
                     }
                 } else if i.key_pressed(Key::F11) || (i.key_pressed(Key::F) && !i.modifiers.ctrl) {
                     req_fullscreen = Some(!self.fullscreen);
-                } else if i.key_pressed(Key::F5) || i.key_pressed(Key::Space) {
+                } else if i.key_pressed(Key::Space) && is_video {
+                    req_toggle_video = true;
+                } else if i.key_pressed(Key::F5) || (i.key_pressed(Key::Space) && !is_video) {
                     self.diaporama_active = !self.diaporama_active;
                     self.last_slide_tick = Instant::now();
                     if self.diaporama_active && !self.fullscreen {
@@ -200,7 +214,7 @@ impl ViewerState {
                     self.fill_mode = false;
                 } else if i.key_pressed(Key::Num1) {
                     self.zoom = 2.0;
-                } else if i.key_pressed(Key::E) && !i.modifiers.ctrl {
+                } else if i.key_pressed(Key::E) && !i.modifiers.ctrl && !is_video {
                     action = ViewerAction::OpenEditor(item_id);
                 } else if i.key_pressed(Key::L) && !i.modifiers.ctrl {
                     action = ViewerAction::ToggleFavorite(item_id, !item_fav);
@@ -212,15 +226,22 @@ impl ViewerState {
         if let Some(on) = req_fullscreen {
             self.set_fullscreen(on, ctx);
         }
+        if req_toggle_video {
+            self.video.toggle_play(ctx);
+        }
+        if req_close {
+            self.video.stop();
+            self.open = false;
+            return ViewerAction::Close;
+        }
 
         let screen = ctx.screen_rect();
         let hover_top = pointer.map(|p| p.y <= screen.top() + 72.0).unwrap_or(false);
-        let hover_bottom = pointer.map(|p| p.y >= screen.bottom() - 140.0).unwrap_or(false);
+        let hover_bottom = pointer.map(|p| p.y >= screen.bottom() - 150.0).unwrap_or(false);
         let recently_moved = self.last_mouse_move.elapsed() < Duration::from_millis(1800);
         let show_top = !self.fullscreen || hover_top || recently_moved;
         let show_bottom = !self.fullscreen || hover_bottom || recently_moved;
 
-        // Inspector Drawer (Closed by default; toggle with I)
         if self.inspector_open && !self.fullscreen {
             egui::SidePanel::right("viewer_inspector")
                 .exact_width(310.0)
@@ -264,7 +285,7 @@ impl ViewerState {
                             if ui.button("Explorer").clicked() {
                                 action = ViewerAction::Reveal(item_path.clone());
                             }
-                            if ui.button("Set Wallpaper").clicked() {
+                            if !is_video && ui.button(lang.t("Set as Wallpaper")).clicked() {
                                 action = ViewerAction::SetWallpaper(item_path.clone());
                             }
                         });
@@ -281,9 +302,13 @@ impl ViewerState {
                 });
 
             egui::TopBottomPanel::bottom("viewer_bottom_dock")
-                .exact_height(106.0)
+                .exact_height(if is_video { 142.0 } else { 106.0 })
                 .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 6.0)))
                 .show(ctx, |ui| {
+                    if is_video {
+                        self.draw_video_bar(ui, &item_path, ctx, icons, lang, pal, false);
+                        ui.add_space(4.0);
+                    }
                     self.draw_centered_pill(ui, items.len(), ctx, icons, lang, pal, false);
                     ui.add_space(6.0);
                     self.draw_filmstrip(ui, items, loader, thumb_cache_dir, pal);
@@ -312,11 +337,15 @@ impl ViewerState {
                     }
                 }
 
-                let active_tex = loader
-                    .full_texture
-                    .as_ref()
-                    .and_then(|(id, tex)| if *id == item_id { Some(tex) } else { None })
-                    .or_else(|| loader.get_cached_thumb(item_id));
+                let active_tex = if is_video {
+                    self.video.texture.as_ref().or_else(|| loader.get_cached_thumb(item_id))
+                } else {
+                    loader
+                        .full_texture
+                        .as_ref()
+                        .and_then(|(id, tex)| if *id == item_id { Some(tex) } else { None })
+                        .or_else(|| loader.get_cached_thumb(item_id))
+                };
 
                 if let Some(tex) = active_tex {
                     let ts = tex.size_vec2();
@@ -333,6 +362,16 @@ impl ViewerState {
                     ui.centered_and_justified(|ui| ui.spinner());
                 }
 
+                if is_video && !self.video.has_ffmpeg {
+                    let badge = Rect::from_center_size(rect.center(), Vec2::new(260.0, 44.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(badge));
+                    child.centered_and_justified(|ui| {
+                        if primary_button(ui, lang.t("External Player"), pal).clicked() {
+                            open_external_url(&item_path);
+                        }
+                    });
+                }
+
                 if self.fullscreen && show_top {
                     let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 54.0));
                     ui.painter().rect_filled(top_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 224));
@@ -342,7 +381,7 @@ impl ViewerState {
                 }
 
                 if self.fullscreen && show_bottom {
-                    let bot_h = 114.0;
+                    let bot_h = if is_video { 150.0 } else { 114.0 };
                     let bot_rect = Rect::from_min_size(
                         Pos2::new(rect.left(), rect.bottom() - bot_h),
                         Vec2::new(rect.width(), bot_h),
@@ -350,6 +389,10 @@ impl ViewerState {
                     ui.painter().rect_filled(bot_rect, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 228));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bot_rect.shrink2(Vec2::new(16.0, 8.0))));
                     Self::apply_dark_glass_visuals(&mut child);
+                    if is_video {
+                        self.draw_video_bar(&mut child, &item_path, ctx, icons, lang, pal, true);
+                        child.add_space(4.0);
+                    }
                     self.draw_centered_pill(&mut child, items.len(), ctx, icons, lang, pal, true);
                     child.add_space(6.0);
                     self.draw_filmstrip(&mut child, items, loader, thumb_cache_dir, pal);
@@ -366,13 +409,7 @@ impl ViewerState {
                             Color32::from_rgba_unmultiplied(18, 18, 22, 145)
                         };
                         ui.painter().rect(r, Rounding::same(12.0), fill, Stroke::NONE);
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            glyph,
-                            egui::FontId::proportional(24.0),
-                            Color32::WHITE,
-                        );
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(24.0), Color32::WHITE);
                         if bresp.clicked() {
                             self.index = ((self.index as isize + step).rem_euclid(items.len() as isize)) as usize;
                             self.last_slide_tick = Instant::now();
@@ -395,6 +432,42 @@ impl ViewerState {
         v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 84));
     }
 
+    fn draw_video_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        item_path: &str,
+        ctx: &egui::Context,
+        icons: &IconAtlas,
+        lang: Lang,
+        pal: Palette,
+        dark_glass: bool,
+    ) {
+        let tint = if dark_glass { Color32::WHITE } else { pal.text };
+        let sub = if dark_glass { Color32::from_gray(200) } else { pal.text_secondary };
+        ui.horizontal(|ui| {
+            let bar_w = 560.0_f32.min(ui.available_width());
+            ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
+            let (ico, lbl) = if self.video.playing { ("pause", lang.t("Pause")) } else { ("play", lang.t("Play")) };
+            if icons.icon_text_btn(ui, ico, lbl, tint).clicked() {
+                self.video.toggle_play(ctx);
+            }
+            let dur = self.video.duration_sec.max(1.0);
+            let mut pos = self.video.position_sec.clamp(0.0, dur);
+            ui.label(egui::RichText::new(format_mmss(pos)).small().color(sub));
+            let sresp = ui.add(egui::Slider::new(&mut pos, 0.0..=dur).show_value(false));
+            if sresp.drag_stopped() || (sresp.changed() && !sresp.dragged()) {
+                self.video.seek_to(pos, ctx);
+            }
+            ui.label(egui::RichText::new(format_mmss(dur)).small().color(sub));
+            if ui.button(if self.video.muted { lang.t("Unmute") } else { lang.t("Mute") }).clicked() {
+                self.video.toggle_mute();
+            }
+            if ui.button(lang.t("External Player")).clicked() {
+                open_external_url(item_path);
+            }
+        });
+    }
+
     fn draw_top_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -413,6 +486,7 @@ impl ViewerState {
                 if self.fullscreen {
                     self.set_fullscreen(false, ctx);
                 } else {
+                    self.video.stop();
                     self.open = false;
                     *action = ViewerAction::Close;
                 }
@@ -420,7 +494,7 @@ impl ViewerState {
             ui.add_space(10.0);
             ui.strong(&item.original_filename);
             let sub_col = if dark_glass { Color32::from_gray(200) } else { pal.text_secondary };
-            ui.label(egui::RichText::new(format!("{}  |  {} of {}", item.date_taken, self.index + 1, total)).color(sub_col));
+            ui.label(egui::RichText::new(format!("{}  |  {} / {}", item.date_taken, self.index + 1, total)).color(sub_col));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.fullscreen {
@@ -452,16 +526,8 @@ impl ViewerState {
         dark_glass: bool,
     ) {
         let tint = if dark_glass { Color32::WHITE } else { pal.text };
-        let pill_bg = if dark_glass {
-            Color32::from_rgba_unmultiplied(36, 36, 44, 240)
-        } else {
-            pal.surface
-        };
-        let border = if dark_glass {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 38)
-        } else {
-            pal.separator
-        };
+        let pill_bg = if dark_glass { Color32::from_rgba_unmultiplied(36, 36, 44, 240) } else { pal.surface };
+        let border = if dark_glass { Color32::from_rgba_unmultiplied(255, 255, 255, 38) } else { pal.separator };
         let pill_w = self.last_pill_w.min(ui.available_width());
         let left_pad = ((ui.available_width() - pill_w) * 0.5).max(0.0);
         ui.horizontal(|ui| {
@@ -488,23 +554,27 @@ impl ViewerState {
                                 self.set_fullscreen(true, ctx);
                             }
                         }
-                        if ui.button(format!("{}s", self.interval_sec)).on_hover_text("Cycle speed (3s / 5s / 8s)").clicked() {
+                        if ui.button(format!("{}s", self.interval_sec)).on_hover_text("3s / 5s / 8s").clicked() {
                             self.cycle_speed();
                         }
                         ui.separator();
-                        if icons.icon_btn(ui, "zoom_out", "-", tint).on_hover_text("Zoom Out").clicked() {
+                        if icons.icon_btn(ui, "zoom_out", "-", tint).clicked() {
                             self.zoom = (self.zoom / 1.25).max(1.0);
                         }
-                        if icons.icon_btn(ui, "zoom_in", "+", tint).on_hover_text("Zoom In").clicked() {
+                        if icons.icon_btn(ui, "zoom_in", "+", tint).clicked() {
                             self.zoom = (self.zoom * 1.25).min(8.0);
                         }
-                        if ui.button(lang.t("Fit")).on_hover_text("Reset zoom (0)").clicked() {
+                        if ui.button(lang.t("Fit")).clicked() {
                             self.zoom = 1.0;
                             self.pan = Vec2::ZERO;
                             self.fill_mode = false;
                         }
-                        let fill_btn = if self.fill_mode { egui::Button::new(egui::RichText::new(lang.t("Fill")).color(Color32::WHITE).strong()).fill(pal.accent).stroke(Stroke::NONE) } else { egui::Button::new(egui::RichText::new(lang.t("Fill")).color(tint)) };
-                        if ui.add(fill_btn.rounding(Rounding::same(8.0))).on_hover_text("Toggle Fit/Fill (M)").clicked() {
+                        let fill_btn = if self.fill_mode {
+                            egui::Button::new(egui::RichText::new(lang.t("Fill")).color(Color32::WHITE).strong()).fill(pal.accent).stroke(Stroke::NONE)
+                        } else {
+                            egui::Button::new(egui::RichText::new(lang.t("Fill")).color(tint))
+                        };
+                        if ui.add(fill_btn.rounding(Rounding::same(8.0))).clicked() {
                             self.fill_mode = !self.fill_mode;
                             self.zoom = 1.0;
                             self.pan = Vec2::ZERO;

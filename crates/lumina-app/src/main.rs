@@ -3,6 +3,7 @@
 use lumina_ai::OfflineModelRegistry;
 use lumina_core::ConfigManager;
 use lumina_db::{Database, MediaRepository};
+use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -27,7 +28,14 @@ fn main() {
         return;
     }
 
-    if let Err(e) = lumina_ui::run_native_ui() {
+    let initial_file = args
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+
+    if let Err(e) = lumina_ui::run_native_ui_with_file(initial_file) {
         eprintln!("Lumina UI failed: {e}");
         std::process::exit(1);
     }

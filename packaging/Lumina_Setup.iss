@@ -1,5 +1,5 @@
 #define MyAppName "Lumina Photo Studio (Rust)"
-#define MyAppVersion "1.5.2"
+#define MyAppVersion "1.6.0"
 #define MyAppPublisher "Mohamed Turki"
 #define MyAppURL "https://github.com/MohamedTurkiDev/Lumina-Photo-Studio-Rust"
 #define MyAppExeName "Lumina_Photo_Studio.exe"
@@ -27,6 +27,7 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -34,6 +35,7 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "openwith"; Description: "Register 'Open with Lumina Photo Studio' in Windows Explorer"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "..\dist\Lumina_Photo_Studio_Rust\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -41,6 +43,30 @@ Source: "..\dist\Lumina_Photo_Studio_Rust\*"; DestDir: "{app}"; Flags: ignorever
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\lumina_icon.ico"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\lumina_icon.ico"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Lumina Photo Studio"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\DefaultIcon"; ValueType: string; ValueData: """{app}\assets\lumina_icon.ico"",0"; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\LuminaPhotoStudio.Media"; ValueType: string; ValueData: "Lumina Photo Studio Media"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\LuminaPhotoStudio.Media\DefaultIcon"; ValueType: string; ValueData: """{app}\assets\lumina_icon.ico"",0"; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\LuminaPhotoStudio.Media\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\LuminaPhotoStudio"; ValueType: string; ValueData: "Open with Lumina Photo Studio"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\LuminaPhotoStudio"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\assets\lumina_icon.ico"; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\LuminaPhotoStudio\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\video\shell\LuminaPhotoStudio"; ValueType: string; ValueData: "Open with Lumina Photo Studio"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\video\shell\LuminaPhotoStudio"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\assets\lumina_icon.ico"; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\video\shell\LuminaPhotoStudio\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.bmp\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.mp4\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.mov\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\.webm\OpenWithProgids"; ValueType: none; ValueName: "LuminaPhotoStudio.Media"; Flags: uninsdeletevalue; Tasks: openwith
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
