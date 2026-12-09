@@ -1,20 +1,27 @@
 use crate::compare::{CompareAction, CompareState};
 use crate::creations_ui::CreationsState;
-use crate::places_ui::show_places_view;
 use crate::editor_ui::{EditorAction, PhotoEditorState};
 use crate::loader::ImageLoader;
 use crate::locked_ui::LockedFolderState;
-use crate::tokens::{apply_palette, DARK, FOOTER_HEIGHT, GRID_GAP, LIGHT, SIDEBAR_WIDTH};
+use crate::places_ui::show_places_view;
+use crate::tokens::{
+    apple_card, apply_palette, chip_button, primary_button, sidebar_row, DARK, FOOTER_HEIGHT,
+    GRID_GAP, LIGHT, SIDEBAR_WIDTH,
+};
 use crate::viewer::{ViewerAction, ViewerState};
 use eframe::egui::{self, Align, Color32, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use lumina_ai::{
     detect_and_save_events, find_exact_duplicates, find_similar_photos, generate_memories,
     parse_natural_query, DuplicateGroup, MemoryCard, OfflineModelRegistry,
 };
-use lumina_core::{create_verified_backup, format_bytes, reveal_in_explorer, set_as_desktop_wallpaper, ConfigManager, UndoEntry, UndoManager};
+use lumina_core::{
+    create_verified_backup, format_bytes, reveal_in_explorer, set_as_desktop_wallpaper,
+    ConfigManager, UndoEntry, UndoManager,
+};
 use lumina_db::{
     run_migrations, Album, Database, EditsRepository, EventRecord, EventsAndMemoriesRepository,
-    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, PlaceCluster, SearchAndPlacesRepository, VaultRepository,
+    LibraryScope, MediaItem, MediaRepository, PeopleRepository, PersonRecord, PlaceCluster,
+    SearchAndPlacesRepository, VaultRepository,
 };
 use lumina_media::{MediaImportEngine, ThumbnailEngine};
 use std::collections::HashSet;
@@ -94,6 +101,11 @@ pub struct LuminaApp {
 
     section: NavSection,
     active_album: Option<Album>,
+    active_person: Option<PersonRecord>,
+    active_place_label: Option<String>,
+    doc_category: String,
+    search_filter_chip: String,
+
     items: Vec<MediaItem>,
     albums: Vec<Album>,
     people: Vec<PersonRecord>,
@@ -113,6 +125,7 @@ pub struct LuminaApp {
     thumb_size: f32,
     shortcuts_open: bool,
     new_album_name: String,
+    rename_person_draft: String,
     toast: Option<(String, std::time::Instant)>,
     active_task: Option<ActiveTask>,
     viewer: ViewerState,
@@ -142,7 +155,6 @@ impl LuminaApp {
         let interval = cfg.config.slideshow_interval_sec;
         let granularity = cfg.config.default_view_mode.clone();
         let model_count = OfflineModelRegistry::new(vec![cfg.models_dir.clone()]).list_available().len();
-
         let vault_dir = cfg.vault_dir.clone();
 
         let mut app = Self {
@@ -152,10 +164,14 @@ impl LuminaApp {
             people_repo,
             search_repo,
             events_repo,
-            loader: ImageLoader::new(cc.egui_ctx.clone(), 420),
+            loader: ImageLoader::new(cc.egui_ctx.clone(), 500),
             undo: UndoManager::default(),
             section: NavSection::Photos,
             active_album: None,
+            active_person: None,
+            active_place_label: None,
+            doc_category: "All".into(),
+            search_filter_chip: "All".into(),
             items: Vec::new(),
             albums: Vec::new(),
             people: Vec::new(),
@@ -173,6 +189,7 @@ impl LuminaApp {
             thumb_size,
             shortcuts_open: false,
             new_album_name: String::new(),
+            rename_person_draft: String::new(),
             toast: None,
             active_task: None,
             viewer: ViewerState::new(interval),
@@ -181,6 +198,7 @@ impl LuminaApp {
             locked: LockedFolderState::new(vault_dir, vault_repo),
             model_count,
         };
+        app.albums = app.media_repo.list_albums().unwrap_or_default();
         app.reload_current_section();
         app
     }
@@ -267,10 +285,14 @@ impl LuminaApp {
     fn reload_current_section(&mut self) {
         self.selected_ids.clear();
         self.last_clicked_row = None;
+        self.albums = self.media_repo.list_albums().unwrap_or_default();
         let sort = self.cfg.config.sort_order.clone();
+
         match self.section {
             NavSection::Photos => {
                 self.active_album = None;
+                self.active_person = None;
+                self.active_place_label = None;
                 self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
             }
             NavSection::Videos => {
@@ -289,7 +311,6 @@ impl LuminaApp {
                 self.items = self.media_repo.list_scope(LibraryScope::Trash, &sort).unwrap_or_default();
             }
             NavSection::Albums => {
-                self.albums = self.media_repo.list_albums().unwrap_or_default();
                 if let Some(alb) = &self.active_album {
                     self.items = self.media_repo.list_scope(LibraryScope::Album(alb.id), &sort).unwrap_or_default();
                 } else {
@@ -298,44 +319,71 @@ impl LuminaApp {
             }
             NavSection::People => {
                 self.people = self.people_repo.list_people(None).unwrap_or_default();
+                if let Some(p) = &self.active_person {
+                    self.items = self.people_repo.list_media_for_person(p.id).unwrap_or_default();
+                } else {
+                    self.items.clear();
+                }
             }
-            NavSection::Events => {
-                self.events = self.events_repo.list_events().unwrap_or_default();
+            NavSection::Documents => {
+                let cat = if self.doc_category == "All" { None } else { Some(self.doc_category.as_str()) };
+                self.items = self.search_repo.list_documents(cat).unwrap_or_default();
             }
             NavSection::Places => {
                 self.places = self.search_repo.list_place_clusters(25.0).unwrap_or_default();
                 self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
             }
-            NavSection::Creations => {
-                self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+            NavSection::Events => {
+                self.events = self.events_repo.list_events().unwrap_or_default();
             }
             NavSection::Memories => {
                 let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
                 self.memories = generate_memories(&all);
                 self.items = all;
             }
+            NavSection::Creations => {
+                if self.items.is_empty() {
+                    self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+                }
+            }
             NavSection::Search => {
                 self.run_search();
             }
-            _ => {}
+            NavSection::Locked | NavSection::Settings => {}
         }
     }
 
     fn run_search(&mut self) {
         let q = self.search_query.trim();
         let sort = self.cfg.config.sort_order.clone();
-        let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+        let mut all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+
+        // Quick chip filter
+        match self.search_filter_chip.as_str() {
+            "Photos" => all.retain(|m| m.media_type == "photo"),
+            "Videos" => all.retain(|m| m.media_type == "video"),
+            "Favorites" => all.retain(|m| m.is_favorite),
+            _ => {}
+        }
+
         if q.is_empty() {
             self.items = all;
             return;
         }
+
         let crit = parse_natural_query(q);
-        let fts_hits: HashSet<i64> = if !crit.keywords.is_empty() {
+        let mut deep_hits: HashSet<i64> = HashSet::new();
+        if !crit.keywords.is_empty() {
             let fts_q = crit.keywords.join(" ");
-            self.search_repo.search_fts(&fts_q, 300).unwrap_or_default().into_iter().collect()
-        } else {
-            HashSet::new()
-        };
+            for id in self.search_repo.search_fts(&fts_q, 400).unwrap_or_default() {
+                deep_hits.insert(id);
+            }
+            for kw in &crit.keywords {
+                for id in self.search_repo.search_tags_and_people(kw).unwrap_or_default() {
+                    deep_hits.insert(id);
+                }
+            }
+        }
 
         self.items = all
             .into_iter()
@@ -362,7 +410,7 @@ impl LuminaApp {
                 if crit.keywords.is_empty() {
                     return true;
                 }
-                if fts_hits.contains(&m.id) {
+                if deep_hits.contains(&m.id) {
                     return true;
                 }
                 let hay = format!(
@@ -429,8 +477,18 @@ impl LuminaApp {
         }
     }
 
+    fn add_ids_to_album(&mut self, album_id: i64, album_name: &str, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        if self.media_repo.add_to_album(album_id, &ids).is_ok() {
+            self.albums = self.media_repo.list_albums().unwrap_or_default();
+            self.notify(format!("Added {} item(s) to '{}'", ids.len(), album_name));
+        }
+    }
+
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.viewer.open || ctx.wants_keyboard_input() {
+        if self.viewer.open || self.editor.open || self.compare.open || ctx.wants_keyboard_input() {
             return;
         }
         let mut trigger_import = false;
@@ -488,7 +546,11 @@ impl LuminaApp {
             }
         }
         if trigger_edit {
-            let target = self.items.iter().find(|m| self.selected_ids.contains(&m.id) && m.media_type == "photo").cloned();
+            let target = self
+                .items
+                .iter()
+                .find(|m| self.selected_ids.contains(&m.id) && m.media_type == "photo")
+                .cloned();
             if let Some(it) = target {
                 let ej = self.edits_repo.get_edit_params(it.id).ok().flatten();
                 self.editor.open_for(&it, ej, ctx);
@@ -535,7 +597,7 @@ impl eframe::App for LuminaApp {
                 .items
                 .get(self.viewer.index)
                 .and_then(|it| self.edits_repo.get_edit_params(it.id).ok().flatten());
-            match self.viewer.show(ctx, &self.items, &mut self.loader, pal, edit_json) {
+            match self.viewer.show(ctx, &self.items, &mut self.loader, pal, edit_json, &self.cfg.thumb_cache_dir) {
                 ViewerAction::ToggleFavorite(id, fav) => self.toggle_fav_ids(vec![id], fav),
                 ViewerAction::Trash(id) => self.trash_ids(vec![id]),
                 ViewerAction::SaveMetadata { id, location, notes } => {
@@ -565,50 +627,51 @@ impl eframe::App for LuminaApp {
 
         self.handle_global_shortcuts(ctx);
 
-        // Left Sidebar
+        // Left Apple-Pro Sidebar (clean left-aligned rows, icons, guaranteed high-contrast active pill)
         egui::SidePanel::left("lumina_sidebar")
             .exact_width(SIDEBAR_WIDTH)
-            .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(12.0, 12.0)))
+            .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(12.0, 14.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Lumina");
+                    ui.label(egui::RichText::new("◉").size(18.0).color(pal.accent));
+                    ui.label(egui::RichText::new("Lumina").size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(egui::RichText::new("Rust").small().color(pal.accent));
+                        ui.label(egui::RichText::new("Studio").small().color(pal.text_tertiary));
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
-                let nav_groups: &[(&str, &[(NavSection, &str)])] = &[
-                    ("", &[(NavSection::Search, "Search")]),
+                let nav_groups: &[(&str, &[(NavSection, &str, &str)])] = &[
+                    ("", &[(NavSection::Search, "⌕", "Search")]),
                     (
                         "LIBRARY",
                         &[
-                            (NavSection::Photos, "Photos"),
-                            (NavSection::Videos, "Videos"),
-                            (NavSection::Recent, "Recently Added"),
+                            (NavSection::Photos, "▦", "Photos"),
+                            (NavSection::Videos, "▶", "Videos"),
+                            (NavSection::Recent, "◷", "Recently Added"),
                         ],
                     ),
                     (
                         "COLLECTIONS",
                         &[
-                            (NavSection::Albums, "Albums"),
-                            (NavSection::Favorites, "Favorites"),
-                            (NavSection::Archive, "Archive"),
-                            (NavSection::Trash, "Trash"),
+                            (NavSection::Albums, "❐", "Albums"),
+                            (NavSection::Favorites, "♥", "Favorites"),
+                            (NavSection::Archive, "▣", "Archive"),
+                            (NavSection::Trash, "⌫", "Trash"),
                         ],
                     ),
                     (
                         "DISCOVER",
                         &[
-                            (NavSection::People, "People & Pets"),
-                            (NavSection::Places, "Places"),
-                            (NavSection::Events, "Events"),
-                            (NavSection::Memories, "Memories"),
-                            (NavSection::Documents, "Documents"),
+                            (NavSection::People, "☺", "People & Pets"),
+                            (NavSection::Places, "⌖", "Places"),
+                            (NavSection::Events, "★", "Events"),
+                            (NavSection::Memories, "✦", "Memories"),
+                            (NavSection::Documents, "▤", "Documents"),
                         ],
                     ),
-                    ("CREATE", &[(NavSection::Creations, "Creations")]),
-                    ("PRIVATE", &[(NavSection::Locked, "Locked Folder")]),
+                    ("CREATE", &[(NavSection::Creations, "❖", "Creations")]),
+                    ("PRIVATE", &[(NavSection::Locked, "🔒", "Locked Folder")]),
                 ];
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -618,32 +681,31 @@ impl eframe::App for LuminaApp {
                             ui.label(egui::RichText::new(*hdr).size(10.5).strong().color(pal.text_tertiary));
                             ui.add_space(2.0);
                         }
-                        for &(sec, lbl) in *entries {
-                            let active = self.section == sec;
-                            let btn = egui::SelectableLabel::new(active, egui::RichText::new(lbl).size(13.5));
-                            if ui.add_sized([SIDEBAR_WIDTH - 28.0, 30.0], btn).clicked() {
+                        for &(sec, ico, lbl) in *entries {
+                            let badge = if sec == NavSection::Albums {
+                                Some(self.albums.len())
+                            } else {
+                                None
+                            };
+                            if sidebar_row(ui, ico, lbl, badge, self.section == sec, pal) {
                                 self.section = sec;
                                 self.active_album = None;
+                                self.active_person = None;
+                                self.active_place_label = None;
                                 self.reload_current_section();
                             }
                         }
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(14.0);
                     ui.separator();
-                    let active = self.section == NavSection::Settings;
-                    if ui
-                        .add_sized(
-                            [SIDEBAR_WIDTH - 28.0, 30.0],
-                            egui::SelectableLabel::new(active, egui::RichText::new("Settings").size(13.5)),
-                        )
-                        .clicked()
-                    {
+                    ui.add_space(4.0);
+                    if sidebar_row(ui, "⚙", "Settings", None, self.section == NavSection::Settings, pal) {
                         self.section = NavSection::Settings;
                     }
                 });
             });
 
-        // Bottom Footer (with live cancellable progress bar when a background task is active)
+        // Bottom Status & Zoom Footer
         egui::TopBottomPanel::bottom("lumina_footer")
             .exact_height(FOOTER_HEIGHT)
             .frame(egui::Frame::none().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(16.0, 6.0)))
@@ -657,14 +719,17 @@ impl eframe::App for LuminaApp {
                             .filter(|m| self.selected_ids.contains(&m.id))
                             .map(|m| m.file_size.max(0) as u64)
                             .sum();
-                        ui.label(format!(
-                            "{} items  |  {} selected ({})",
-                            self.items.len(),
-                            sel_count,
-                            format_bytes(sel_bytes)
-                        ));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} items  ·  {} selected ({})",
+                                self.items.len(),
+                                sel_count,
+                                format_bytes(sel_bytes)
+                            ))
+                            .color(pal.text_secondary),
+                        );
                     } else {
-                        ui.label(format!("{} items", self.items.len()));
+                        ui.label(egui::RichText::new(format!("{} items", self.items.len())).color(pal.text_secondary));
                     }
 
                     if let Some(task) = &self.active_task {
@@ -676,12 +741,12 @@ impl eframe::App for LuminaApp {
                             0.0
                         };
                         ui.add_sized([120.0, 16.0], egui::ProgressBar::new(frac).show_percentage());
-                        if ui.button("X Cancel").clicked() {
+                        if ui.button("✕ Cancel").clicked() {
                             task.cancel.store(true, Ordering::Relaxed);
                         }
                     } else if let Some((msg, t)) = &self.toast {
                         if t.elapsed().as_secs() < 4 {
-                            ui.add_space(16.0);
+                            ui.add_space(14.0);
                             ui.label(egui::RichText::new(msg).color(pal.accent));
                         }
                     }
@@ -694,7 +759,7 @@ impl eframe::App for LuminaApp {
                         if ui.add(egui::Slider::new(&mut self.thumb_size, 110.0..=320.0).show_value(false)).changed() {
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
-                        if ui.button("-").clicked() {
+                        if ui.button("−").clicked() {
                             self.thumb_size = (self.thumb_size - 24.0).max(110.0);
                             self.cfg.config.grid_thumb_size = self.thumb_size as u32;
                         }
@@ -702,165 +767,478 @@ impl eframe::App for LuminaApp {
                         if ui.button("?").on_hover_text("Shortcuts (F1)").clicked() {
                             self.shortcuts_open = !self.shortcuts_open;
                         }
-                        if ui.button("Slideshow").on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
+                        if ui.button("▶ Slideshow").on_hover_text("Start Diaporama (F5)").clicked() && !self.items.is_empty() {
                             self.viewer.open_at(0, true, ctx);
                         }
                     });
                 });
             });
 
+        // Floating Multi-Selection Action Bar (appears automatically when 1+ photos are selected!)
+        if !self.selected_ids.is_empty() {
+            let mut do_fav = false;
+            let mut do_trash = false;
+            let mut do_restore = false;
+            let mut do_perm_delete = false;
+            let mut do_compare = false;
+            let mut do_edit = false;
+            let mut do_clear = false;
+            let mut add_album_target: Option<(i64, String)> = None;
+            let mut remove_from_cur_album = false;
+
+            egui::TopBottomPanel::bottom("selection_action_bar")
+                .exact_height(46.0)
+                .frame(egui::Frame::none().fill(pal.window).inner_margin(egui::Margin::symmetric(20.0, 4.0)))
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        egui::Frame::none()
+                            .fill(pal.surface)
+                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .rounding(Rounding::same(16.0))
+                            .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(format!("{} selected", self.selected_ids.len()));
+                                    ui.separator();
+                                    if self.section == NavSection::Trash {
+                                        if primary_button(ui, "Restore", pal).clicked() {
+                                            do_restore = true;
+                                        }
+                                        if ui.button("Delete Permanently").clicked() {
+                                            do_perm_delete = true;
+                                        }
+                                    } else {
+                                        if ui.button("♥ Favorite").clicked() {
+                                            do_fav = true;
+                                        }
+                                        ui.menu_button("+ Add to Album ▾", |ui| {
+                                            if self.albums.is_empty() {
+                                                ui.label("Create an album in Albums first");
+                                            }
+                                            for alb in &self.albums {
+                                                if ui.button(format!("❐ {} ({})", alb.name, alb.item_count)).clicked() {
+                                                    add_album_target = Some((alb.id, alb.name.clone()));
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        });
+                                        if self.active_album.is_some() && ui.button("Remove from Album").clicked() {
+                                            remove_from_cur_album = true;
+                                        }
+                                        if self.selected_ids.len() == 1 && ui.button("Edit (E)").clicked() {
+                                            do_edit = true;
+                                        }
+                                        if (2..=4).contains(&self.selected_ids.len()) && ui.button("Compare (C)").clicked() {
+                                            do_compare = true;
+                                        }
+                                        if ui.button("Trash").clicked() {
+                                            do_trash = true;
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Clear (Esc)").clicked() {
+                                        do_clear = true;
+                                    }
+                                });
+                            });
+                    });
+                });
+
+            let ids: Vec<i64> = self.selected_ids.iter().copied().collect();
+            if do_fav {
+                self.toggle_fav_ids(ids.clone(), true);
+            }
+            if let Some((aid, aname)) = add_album_target {
+                self.add_ids_to_album(aid, &aname, ids.clone());
+            }
+            if remove_from_cur_album {
+                if let Some(alb) = &self.active_album {
+                    let _ = self.media_repo.remove_from_album(alb.id, &ids);
+                    self.notify("Removed from album");
+                    self.reload_current_section();
+                }
+            }
+            if do_edit {
+                if let Some(it) = self.items.iter().find(|m| self.selected_ids.contains(&m.id) && m.media_type == "photo").cloned() {
+                    let ej = self.edits_repo.get_edit_params(it.id).ok().flatten();
+                    self.editor.open_for(&it, ej, ctx);
+                }
+            }
+            if do_compare {
+                let sel: Vec<MediaItem> = self.items.iter().filter(|m| self.selected_ids.contains(&m.id)).cloned().collect();
+                self.compare.open_items(sel, ctx);
+            }
+            if do_trash {
+                self.trash_ids(ids.clone());
+            }
+            if do_restore {
+                let _ = self.media_repo.restore_from_trash(&ids);
+                self.notify("Restored from Trash");
+                self.reload_current_section();
+            }
+            if do_perm_delete {
+                let _ = self.media_repo.permanently_delete(&ids);
+                self.notify("Permanently removed from catalog");
+                self.reload_current_section();
+            }
+            if do_clear {
+                self.selected_ids.clear();
+            }
+        }
+
         // Main Content Canvas
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.window).inner_margin(egui::Margin::symmetric(20.0, 14.0)))
+            .frame(egui::Frame::none().fill(pal.window).inner_margin(egui::Margin::symmetric(22.0, 16.0)))
             .show(ctx, |ui| {
+                // Clean Context-Aware Apple Header
                 ui.horizontal(|ui| {
+                    if self.active_album.is_some() {
+                        if ui.button("← Albums").clicked() {
+                            self.active_album = None;
+                            self.reload_current_section();
+                        }
+                        ui.add_space(6.0);
+                    } else if self.active_person.is_some() {
+                        if ui.button("← People").clicked() {
+                            self.active_person = None;
+                            self.reload_current_section();
+                        }
+                        ui.add_space(6.0);
+                    } else if self.active_place_label.is_some() {
+                        if ui.button("← Places").clicked() {
+                            self.active_place_label = None;
+                            self.section = NavSection::Places;
+                            self.reload_current_section();
+                        }
+                        ui.add_space(6.0);
+                    }
+
                     let heading = if let Some(alb) = &self.active_album {
-                        format!("Album: {}", alb.name)
+                        alb.name.clone()
+                    } else if let Some(p) = &self.active_person {
+                        p.display_name()
+                    } else if let Some(loc) = &self.active_place_label {
+                        format!("Place: {loc}")
                     } else {
                         self.section.title().to_string()
                     };
-                    ui.heading(egui::RichText::new(heading).size(26.0).strong());
+                    ui.label(egui::RichText::new(heading).size(26.0).strong());
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("+ Import").on_hover_text("Import Folder (Ctrl+I)").clicked() {
+                        if primary_button(ui, "+ Import", pal).on_hover_text("Import Folder (Ctrl+I)").clicked() {
                             self.start_import_folder(ctx);
                         }
                         if ui.button("Duplicates").clicked() {
                             self.open_duplicates_scan();
                         }
-                        if ui.button(if self.dark_mode { "Light" } else { "Dark" }).clicked() {
+                        if ui.button(if self.dark_mode { "☀ Light" } else { "☾ Dark" }).clicked() {
                             self.dark_mode = !self.dark_mode;
                             self.cfg.config.theme = if self.dark_mode { "dark" } else { "light" }.into();
                             let _ = self.cfg.save();
                             apply_palette(ctx, if self.dark_mode { DARK } else { LIGHT });
                         }
-                        for (code, label) in [("day", "Days"), ("month", "Months"), ("year", "Years")] {
-                            if ui.selectable_label(self.granularity == code, label).clicked() {
-                                self.granularity = code.into();
-                                self.cfg.config.default_view_mode = code.into();
-                                let _ = self.cfg.save();
+                        // Only show Years/Months/Days segmented control on timeline photo views
+                        if matches!(self.section, NavSection::Photos | NavSection::Recent) && self.active_place_label.is_none() {
+                            ui.add_space(6.0);
+                            for (code, label) in [("day", "Days"), ("month", "Months"), ("year", "Years")] {
+                                if chip_button(ui, label, self.granularity == code, pal) {
+                                    self.granularity = code.into();
+                                    self.cfg.config.default_view_mode = code.into();
+                                    let _ = self.cfg.save();
+                                }
                             }
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(10.0);
 
-                if self.section == NavSection::Search {
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.search_query)
-                                .hint_text("Try: 'favorite videos 2026', 'august flower', filename, OCR...")
-                                .desired_width(420.0),
-                        );
-                        if resp.changed() && self.search_query.trim().is_empty() {
-                            self.run_search();
-                        }
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            self.run_search();
-                        }
-                        if ui.button("Search").clicked() {
-                            self.run_search();
-                        }
-                        if !self.search_query.is_empty() && ui.button("Clear").clicked() {
-                            self.search_query.clear();
-                            self.run_search();
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
-
+                // Section-Specific Controls & Views
                 match self.section {
-                    NavSection::Settings => {
-                        ui.label(format!("Data Directory: {}", self.cfg.data_dir.display()));
-                        ui.label(format!("SQLite Database: {}", self.cfg.db_path.display()));
-                        ui.label(format!("Offline AI Models Found: {} / 9", self.model_count));
-                        ui.label(format!("Update Repo: {}", self.cfg.config.update_repo));
+                    NavSection::Search => {
+                        apple_card(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.search_query)
+                                        .hint_text("Search photos, colors (red), objects (flower), people, years (2026)...")
+                                        .desired_width(420.0),
+                                );
+                                if resp.changed() {
+                                    self.run_search();
+                                }
+                                if !self.search_query.is_empty() && ui.button("✕ Clear").clicked() {
+                                    self.search_query.clear();
+                                    self.run_search();
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("{} results", self.items.len()))
+                                            .strong()
+                                            .color(pal.accent),
+                                    );
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                for chip in ["All", "Photos", "Videos", "Favorites"] {
+                                    if chip_button(ui, chip, self.search_filter_chip == chip, pal) {
+                                        self.search_filter_chip = chip.into();
+                                        self.run_search();
+                                    }
+                                }
+                            });
+                        });
                         ui.add_space(10.0);
+                        self.draw_virtual_photo_grid(ui, ctx, pal);
+                    }
+
+                    NavSection::Documents => {
                         ui.horizontal(|ui| {
-                            if ui.button("Save Preferences").clicked() {
-                                let _ = self.cfg.save();
-                                self.notify("Settings saved to config.json");
-                            }
-                            if ui.button("Create Verified Backup Now").clicked() {
-                                let bdir = PathBuf::from(&self.cfg.config.backup_dir);
-                                match create_verified_backup(&self.cfg, &bdir, true) {
-                                    Ok(s) => self.notify(format!("Verified backup ({} files, {}) -> {}", s.file_count, format_bytes(s.total_bytes), s.backup_dir.display())),
-                                    Err(e) => self.notify(format!("Backup error: {e}")),
+                            for cat in ["All", "Receipt", "ID", "Note", "Screenshot"] {
+                                if chip_button(ui, cat, self.doc_category == cat, pal) {
+                                    self.doc_category = cat.into();
+                                    self.reload_current_section();
                                 }
                             }
                         });
+                        ui.add_space(10.0);
+                        if self.items.is_empty() {
+                            ui.centered_and_justified(|ui| {
+                                ui.label(
+                                    egui::RichText::new("No document-tagged photos found in this category.")
+                                        .color(pal.text_secondary),
+                                );
+                            });
+                        } else {
+                            self.draw_virtual_photo_grid(ui, ctx, pal);
+                        }
                     }
+
                     NavSection::Albums if self.active_album.is_none() => {
                         ui.horizontal(|ui| {
-                            ui.text_edit_singleline(&mut self.new_album_name);
-                            if ui.button("+ Create Album").clicked() && !self.new_album_name.trim().is_empty() {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_album_name)
+                                    .hint_text("New album name...")
+                                    .desired_width(240.0),
+                            );
+                            if primary_button(ui, "+ Create Album", pal).clicked() && !self.new_album_name.trim().is_empty() {
                                 let name = self.new_album_name.trim().to_string();
                                 let _ = self.media_repo.create_album(&name, "");
                                 self.new_album_name.clear();
+                                self.notify(format!("Created album '{name}'"));
                                 self.reload_current_section();
                             }
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(14.0);
                         if self.albums.is_empty() {
-                            ui.label("No albums yet.");
+                            ui.label(egui::RichText::new("No albums yet. Create one above, then select photos and click '+ Add to Album'.").color(pal.text_secondary));
                         } else {
-                            let mut open_alb = None;
-                            for alb in &self.albums {
-                                if ui.button(format!("{} ({} items)", alb.name, alb.item_count)).clicked() {
-                                    open_alb = Some(alb.clone());
-                                }
-                            }
+                            let mut open_alb: Option<Album> = None;
+                            let mut del_alb: Option<i64> = None;
+                            let avail_w = ui.available_width();
+                            let cols = ((avail_w / 220.0).floor() as usize).max(1);
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                egui::Grid::new("albums_card_grid").spacing(Vec2::splat(14.0)).show(ui, |ui| {
+                                    let albums_list = self.albums.clone();
+                                    for (i, alb) in albums_list.iter().enumerate() {
+                                        apple_card(pal).show(ui, |ui| {
+                                            ui.set_width(190.0);
+                                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(190.0, 120.0), Sense::click());
+                                            ui.painter().rect_filled(rect, Rounding::same(10.0), pal.surface_alt);
+                                            if let Some(cid) = alb.cover_media_id {
+                                                if let Ok(Some(cm)) = self.media_repo.get_media_by_id(cid) {
+                                                    let tp = cm.thumb_relpath.as_deref().map(|r| self.cfg.thumb_cache_dir.join(r)).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&cm.file_path));
+                                                    if let Some(tex) = self.loader.get_or_request_thumb(cm.id, tp) {
+                                                        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                                                        egui::Image::new((tex.id(), rect.size()))
+                                                            .uv(uv)
+                                                            .rounding(Rounding::same(10.0))
+                                                            .paint_at(ui, rect);
+                                                    }
+                                                }
+                                            } else {
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    "❐",
+                                                    egui::FontId::proportional(28.0),
+                                                    pal.text_tertiary,
+                                                );
+                                            }
+                                            if resp.clicked() {
+                                                open_alb = Some(alb.clone());
+                                            }
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                ui.strong(&alb.name);
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if ui.small_button("✕").on_hover_text("Delete album").clicked() {
+                                                        del_alb = Some(alb.id);
+                                                    }
+                                                });
+                                            });
+                                            ui.label(egui::RichText::new(format!("{} items", alb.item_count)).small().color(pal.text_secondary));
+                                        });
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            });
                             if let Some(a) = open_alb {
                                 self.active_album = Some(a);
                                 self.reload_current_section();
                             }
-                        }
-                    }
-                    NavSection::People => {
-                        if self.people.is_empty() {
-                            ui.label("No clustered people or pets yet.");
-                        } else {
-                            for p in &self.people {
-                                ui.label(format!("{} ({} faces)", p.display_name(), p.face_count));
+                            if let Some(did) = del_alb {
+                                let _ = self.media_repo.delete_album(did);
+                                self.notify("Album deleted");
+                                self.reload_current_section();
                             }
                         }
                     }
+
+                    NavSection::People if self.active_person.is_none() => {
+                        if self.people.is_empty() {
+                            ui.label(egui::RichText::new("No clustered people or pets yet.").color(pal.text_secondary));
+                        } else {
+                            let mut open_person: Option<PersonRecord> = None;
+                            let avail_w = ui.available_width();
+                            let cols = ((avail_w / 150.0).floor() as usize).max(2);
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                egui::Grid::new("people_avatar_grid").spacing(Vec2::splat(16.0)).show(ui, |ui| {
+                                    for (i, p) in self.people.iter().enumerate() {
+                                        ui.vertical_centered(|ui| {
+                                            ui.set_width(130.0);
+                                            let sz = 96.0;
+                                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(sz), Sense::click());
+                                            ui.painter().circle_filled(rect.center(), sz * 0.5, pal.surface_alt);
+
+                                            let mut drew_crop = false;
+                                            if let Some(rel) = &p.cover_crop_relpath {
+                                                let cp = self.cfg.face_cache_dir.join(rel);
+                                                let key = -(1_000_000 + p.id);
+                                                if let Some(tex) = self.loader.get_or_request_sized(key, cp, 220) {
+                                                    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                                                    egui::Image::new((tex.id(), rect.size()))
+                                                        .uv(uv)
+                                                        .rounding(Rounding::same(sz * 0.5))
+                                                        .paint_at(ui, rect);
+                                                    drew_crop = true;
+                                                }
+                                            }
+                                            if !drew_crop {
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    if p.entity_type == "pet" { "🐾" } else { "☺" },
+                                                    egui::FontId::proportional(28.0),
+                                                    pal.text_tertiary,
+                                                );
+                                            }
+                                            if resp.hovered() {
+                                                ui.painter().circle_stroke(rect.center(), sz * 0.5, Stroke::new(2.0_f32, pal.accent));
+                                            }
+                                            if resp.clicked() {
+                                                open_person = Some(p.clone());
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.strong(p.display_name());
+                                            ui.label(egui::RichText::new(format!("{} photos", p.face_count)).small().color(pal.text_secondary));
+                                        });
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(p) = open_person {
+                                self.rename_person_draft = p.name.clone().unwrap_or_default();
+                                self.active_person = Some(p);
+                                self.reload_current_section();
+                            }
+                        }
+                    }
+
+                    NavSection::People => {
+                        // Person detail bar (Rename + Photo Grid)
+                        if let Some(p) = self.active_person.clone() {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.rename_person_draft)
+                                        .hint_text("Name this person...")
+                                        .desired_width(220.0),
+                                );
+                                if primary_button(ui, "Save Name", pal).clicked() && !self.rename_person_draft.trim().is_empty() {
+                                    let _ = self.people_repo.rename_person(p.id, &self.rename_person_draft);
+                                    let mut updated = p;
+                                    updated.name = Some(self.rename_person_draft.trim().to_string());
+                                    self.active_person = Some(updated);
+                                    self.notify("Person renamed");
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+                        self.draw_virtual_photo_grid(ui, ctx, pal);
+                    }
+
                     NavSection::Events => {
-                        if ui.button("Detect Events from Library").clicked() {
+                        if primary_button(ui, "✦ Detect Events from Library", pal).clicked() {
                             let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
                             let found = detect_and_save_events(&all, &self.events_repo);
                             self.notify(format!("Detected {} event cluster(s)", found.len()));
                             self.reload_current_section();
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(12.0);
                         let mut confirm_id = None;
-                        for ev in &self.events {
-                            ui.horizontal(|ui| {
-                                ui.strong(&ev.name);
-                                ui.label(format!("[{}] ({} to {})", ev.status, ev.start_date, ev.end_date));
-                                if ev.status == "suggested" && ui.button("Confirm").clicked() {
-                                    confirm_id = Some(ev.id);
-                                }
-                            });
-                        }
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            if self.events.is_empty() {
+                                ui.label(egui::RichText::new("No events yet. Click 'Detect Events from Library' to group photos by date.").color(pal.text_secondary));
+                            }
+                            for ev in &self.events {
+                                apple_card(pal).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.strong(&ev.name);
+                                            ui.label(egui::RichText::new(format!("{} to {}  ·  {}", ev.start_date, ev.end_date, ev.status)).small().color(pal.text_secondary));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ev.status == "suggested" && primary_button(ui, "Confirm", pal).clicked() {
+                                                confirm_id = Some(ev.id);
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(8.0);
+                            }
+                        });
                         if let Some(id) = confirm_id {
                             let _ = self.events_repo.confirm_event(id);
                             self.reload_current_section();
                         }
                     }
+
                     NavSection::Memories => {
                         if self.memories.is_empty() {
-                            ui.label("Import more photos to generate Memories.");
+                            ui.label(egui::RichText::new("Import more photos to generate Memories.").color(pal.text_secondary));
                         } else {
                             let mut play_mem: Option<Vec<i64>> = None;
-                            for m in &self.memories {
-                                ui.horizontal(|ui| {
-                                    ui.strong(&m.title);
-                                    ui.label(&m.subtitle);
-                                    if ui.button("▶ Play Memory").clicked() {
-                                        play_mem = Some(m.media_ids.clone());
-                                    }
-                                });
-                            }
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for m in &self.memories {
+                                    apple_card(pal).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(egui::RichText::new(&m.title).size(16.0).strong());
+                                                ui.label(egui::RichText::new(&m.subtitle).color(pal.text_secondary));
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if primary_button(ui, "▶ Play Memory", pal).clicked() {
+                                                    play_mem = Some(m.media_ids.clone());
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+                                }
+                            });
                             if let Some(ids) = play_mem {
                                 let id_set: HashSet<i64> = ids.into_iter().collect();
                                 self.items.retain(|it| id_set.contains(&it.id));
@@ -870,15 +1248,102 @@ impl eframe::App for LuminaApp {
                             }
                         }
                     }
+
                     NavSection::Places => {
                         if let Some(ids) = show_places_view(ui, &self.places, pal) {
                             let set: HashSet<i64> = ids.into_iter().collect();
+                            let label = self
+                                .places
+                                .iter()
+                                .find(|c| c.media_ids.first().map(|id| set.contains(id)).unwrap_or(false))
+                                .map(|c| c.label.clone())
+                                .unwrap_or_else(|| "Selected Location".into());
                             self.items.retain(|m| set.contains(&m.id));
+                            self.active_place_label = Some(label);
                             self.section = NavSection::Photos;
                         }
                     }
-                    NavSection::Creations => self.creations.show(ui, &self.items, pal),
+
+                    NavSection::Creations => {
+                        let pool: Vec<MediaItem> = if !self.selected_ids.is_empty() {
+                            self.items.iter().filter(|m| self.selected_ids.contains(&m.id)).cloned().collect()
+                        } else {
+                            self.items.clone()
+                        };
+                        self.creations.show(ui, &pool, pal);
+                    }
+
                     NavSection::Locked => self.locked.show(ui, ctx, pal),
+
+                    NavSection::Settings => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            apple_card(pal).show(ui, |ui| {
+                                ui.strong("Appearance & Viewer");
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Theme:");
+                                    if chip_button(ui, "Dark", self.dark_mode, pal) {
+                                        self.dark_mode = true;
+                                        self.cfg.config.theme = "dark".into();
+                                        apply_palette(ctx, DARK);
+                                    }
+                                    if chip_button(ui, "Light", !self.dark_mode, pal) {
+                                        self.dark_mode = false;
+                                        self.cfg.config.theme = "light".into();
+                                        apply_palette(ctx, LIGHT);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Diaporama Speed:");
+                                    for sec in [3u32, 5, 8] {
+                                        if chip_button(ui, &format!("{sec}s"), self.cfg.config.slideshow_interval_sec == sec, pal) {
+                                            self.cfg.config.slideshow_interval_sec = sec;
+                                            self.viewer.interval_sec = sec;
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+                            apple_card(pal).show(ui, |ui| {
+                                ui.strong("Library & Import");
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Default Import Mode:");
+                                    for (m, lbl) in [("index", "Index in Place"), ("copy", "Copy to Managed Library")] {
+                                        if chip_button(ui, lbl, self.cfg.config.default_import_mode == m, pal) {
+                                            self.cfg.config.default_import_mode = m.into();
+                                        }
+                                    }
+                                });
+                                ui.label(egui::RichText::new(format!("Database: {}", self.cfg.db_path.display())).small().color(pal.text_secondary));
+                                ui.label(egui::RichText::new(format!("Offline AI Models Ready: {} / 9", self.model_count)).small().color(pal.text_secondary));
+                            });
+                            ui.add_space(10.0);
+                            apple_card(pal).show(ui, |ui| {
+                                ui.strong("Security & Verified Backups");
+                                ui.add_space(6.0);
+                                ui.add(egui::Slider::new(&mut self.cfg.config.vault_auto_lock_minutes, 1..=30).text("Locked Folder Auto-Lock (min)"));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if primary_button(ui, "Save Preferences", pal).clicked() {
+                                        let _ = self.cfg.save();
+                                        self.notify("Settings saved to config.json");
+                                    }
+                                    if ui.button("Create Verified Backup Now").clicked() {
+                                        let bdir = PathBuf::from(&self.cfg.config.backup_dir);
+                                        match create_verified_backup(&self.cfg, &bdir, true) {
+                                            Ok(s) => self.notify(format!("Verified backup ({} files, {})", s.file_count, format_bytes(s.total_bytes))),
+                                            Err(e) => self.notify(format!("Backup error: {e}")),
+                                        }
+                                    }
+                                    if ui.button("Open Data Folder").clicked() {
+                                        let _ = reveal_in_explorer(&self.cfg.db_path);
+                                    }
+                                });
+                            });
+                        });
+                    }
+
                     _ => self.draw_virtual_photo_grid(ui, ctx, pal),
                 }
             });
@@ -942,7 +1407,9 @@ impl eframe::App for LuminaApp {
 impl LuminaApp {
     fn draw_virtual_photo_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: crate::tokens::Palette) {
         if self.items.is_empty() {
-            ui.centered_and_justified(|ui| ui.label("No items in this view."));
+            ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new("No items in this view.").color(pal.text_secondary));
+            });
             return;
         }
 
@@ -953,10 +1420,18 @@ impl LuminaApp {
         let total_rows = (self.items.len() + cols - 1) / cols;
 
         let mut open_idx: Option<usize> = None;
-        let mut fav_action: Option<(i64, bool)> = None;
-        let mut trash_action: Option<i64> = None;
+        let mut edit_idx: Option<usize> = None;
+        let mut fav_action: Option<(Vec<i64>, bool)> = None;
+        let mut trash_action: Option<Vec<i64>> = None;
+        let mut restore_action: Option<Vec<i64>> = None;
+        let mut album_add_action: Option<(i64, String, Vec<i64>)> = None;
+        let mut album_rm_action: Option<Vec<i64>> = None;
         let mut reveal_action: Option<String> = None;
         let mut wallpaper_action: Option<String> = None;
+
+        let albums_snap = self.albums.clone();
+        let in_album = self.active_album.is_some();
+        let in_trash = self.section == NavSection::Trash;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, total_rows, |ui, row_range| {
             for row in row_range {
@@ -990,7 +1465,10 @@ impl LuminaApp {
                                 let m = (1.0 - ratio) * 0.5;
                                 Rect::from_min_max(Pos2::new(0.0, m), Pos2::new(1.0, 1.0 - m))
                             };
-                            ui.painter().image(tex.id(), rect.shrink(1.0), uv, Color32::WHITE);
+                            egui::Image::new((tex.id(), rect.shrink(1.0).size()))
+                                .uv(uv)
+                                .rounding(Rounding::same(7.0))
+                                .paint_at(ui, rect.shrink(1.0));
                         }
 
                         if is_fav {
@@ -1043,26 +1521,61 @@ impl LuminaApp {
                             }
                         }
 
+                        let target_ids = || -> Vec<i64> {
+                            if self.selected_ids.contains(&item_id) && self.selected_ids.len() > 1 {
+                                self.selected_ids.iter().copied().collect()
+                            } else {
+                                vec![item_id]
+                            }
+                        };
+
                         resp.context_menu(|ui| {
                             if ui.button("Open").clicked() {
                                 open_idx = Some(idx);
                                 ui.close_menu();
                             }
-                            if ui.button(if is_fav { "Remove Favorite" } else { "Favorite" }).clicked() {
-                                fav_action = Some((item_id, !is_fav));
+                            if !is_video && ui.button("Edit Photo (E)").clicked() {
+                                edit_idx = Some(idx);
                                 ui.close_menu();
                             }
+                            if ui.button(if is_fav { "Remove Favorite" } else { "Favorite" }).clicked() {
+                                fav_action = Some((target_ids(), !is_fav));
+                                ui.close_menu();
+                            }
+                            if !in_trash {
+                                ui.menu_button("Add to Album ▸", |ui| {
+                                    if albums_snap.is_empty() {
+                                        ui.label("No albums yet");
+                                    }
+                                    for alb in &albums_snap {
+                                        if ui.button(format!("❐ {}", alb.name)).clicked() {
+                                            album_add_action = Some((alb.id, alb.name.clone(), target_ids()));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                            }
+                            if in_album && ui.button("Remove from Album").clicked() {
+                                album_rm_action = Some(target_ids());
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             if ui.button("Reveal in Explorer").clicked() {
                                 reveal_action = Some(file_path.clone());
                                 ui.close_menu();
                             }
-                            if ui.button("Set as Wallpaper").clicked() {
+                            if !is_video && ui.button("Set as Wallpaper").clicked() {
                                 wallpaper_action = Some(file_path.clone());
                                 ui.close_menu();
                             }
                             ui.separator();
-                            if ui.button("Move to Trash").clicked() {
-                                trash_action = Some(item_id);
+                            if in_trash {
+                                if ui.button("Restore from Trash").clicked() {
+                                    restore_action = Some(target_ids());
+                                    ui.close_menu();
+                                }
+                            } else if ui.button("Move to Trash").clicked() {
+                                trash_action = Some(target_ids());
                                 ui.close_menu();
                             }
                         });
@@ -1075,11 +1588,32 @@ impl LuminaApp {
         if let Some(idx) = open_idx {
             self.viewer.open_at(idx, false, ctx);
         }
-        if let Some((id, fav)) = fav_action {
-            self.toggle_fav_ids(vec![id], fav);
+        if let Some(idx) = edit_idx {
+            if let Some(it) = self.items.get(idx).cloned() {
+                let ej = self.edits_repo.get_edit_params(it.id).ok().flatten();
+                self.editor.open_for(&it, ej, ctx);
+            }
         }
-        if let Some(id) = trash_action {
-            self.trash_ids(vec![id]);
+        if let Some((ids, fav)) = fav_action {
+            self.toggle_fav_ids(ids, fav);
+        }
+        if let Some((aid, aname, ids)) = album_add_action {
+            self.add_ids_to_album(aid, &aname, ids);
+        }
+        if let Some(ids) = album_rm_action {
+            if let Some(alb) = &self.active_album {
+                let _ = self.media_repo.remove_from_album(alb.id, &ids);
+                self.notify("Removed from album");
+                self.reload_current_section();
+            }
+        }
+        if let Some(ids) = trash_action {
+            self.trash_ids(ids);
+        }
+        if let Some(ids) = restore_action {
+            let _ = self.media_repo.restore_from_trash(&ids);
+            self.notify("Restored from Trash");
+            self.reload_current_section();
         }
         if let Some(p) = reveal_action {
             let _ = reveal_in_explorer(std::path::Path::new(&p));

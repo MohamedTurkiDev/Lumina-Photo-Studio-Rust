@@ -192,3 +192,48 @@ impl SearchAndPlacesRepository {
         Ok(clusters)
     }
 }
+impl SearchAndPlacesRepository {
+    pub fn list_documents(&self, category_filter: Option<&str>) -> DbResult<Vec<crate::media_repo::MediaItem>> {
+        let conn = self.db.connect()?;
+        let base = "SELECT DISTINCT m.id, m.file_path, m.original_filename, m.media_type, m.mime_type, m.file_size, m.sha256, m.phash,
+                           m.width, m.height, m.duration_ms, m.date_taken, m.date_added, m.file_mtime, m.camera_make, m.camera_model,
+                           m.gps_lat, m.gps_lon, m.orientation, m.is_favorite, m.is_archived, m.is_trashed, m.is_locked, m.import_mode,
+                           m.thumb_relpath, m.trashed_at, m.notes, m.location_label, m.quality_score, m.stack_id
+                    FROM media_items m
+                    JOIN media_tags t ON t.media_id = m.id
+                    WHERE t.category = 'document_category' AND m.is_trashed = 0 AND m.is_locked = 0";
+        if let Some(cat) = category_filter {
+            let sql = format!("{base} AND LOWER(t.tag) LIKE LOWER(?1) ORDER BY m.date_taken DESC, m.id DESC");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params![format!("%{cat}%")], crate::media_repo::MediaRepository::row_to_item)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let sql = format!("{base} ORDER BY m.date_taken DESC, m.id DESC");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map([], crate::media_repo::MediaRepository::row_to_item)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
+    }
+
+    pub fn search_tags_and_people(&self, keyword: &str) -> DbResult<Vec<i64>> {
+        let conn = self.db.connect()?;
+        let pat = format!("%{}%", keyword.trim().to_ascii_lowercase());
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT media_id FROM media_tags WHERE LOWER(tag) LIKE ?1
+             UNION
+             SELECT DISTINCT f.media_id FROM faces f
+             JOIN people p ON p.id = f.person_id
+             WHERE LOWER(COALESCE(p.name, '')) LIKE ?1
+             UNION
+             SELECT DISTINCT media_id FROM media_ocr WHERE LOWER(extracted_text) LIKE ?1",
+        )?;
+        let ids = stmt
+            .query_map(params![pat], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+}

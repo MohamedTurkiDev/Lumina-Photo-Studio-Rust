@@ -97,7 +97,7 @@ pub struct MediaRepository {
     db: Database,
 }
 
-const MEDIA_COLS: &str = "id, file_path, original_filename, media_type, mime_type, file_size, sha256, phash,
+pub(crate) const MEDIA_COLS: &str = "id, file_path, original_filename, media_type, mime_type, file_size, sha256, phash,
     width, height, duration_ms, date_taken, date_added, file_mtime, camera_make, camera_model,
     gps_lat, gps_lon, orientation, is_favorite, is_archived, is_trashed, is_locked, import_mode,
     thumb_relpath, trashed_at, notes, location_label, quality_score, stack_id";
@@ -107,7 +107,7 @@ impl MediaRepository {
         Self { db }
     }
 
-    fn row_to_item(r: &Row<'_>) -> rusqlite::Result<MediaItem> {
+    pub(crate) fn row_to_item(r: &Row<'_>) -> rusqlite::Result<MediaItem> {
         Ok(MediaItem {
             id: r.get(0)?,
             file_path: r.get(1)?,
@@ -388,6 +388,27 @@ impl MediaRepository {
         Ok(())
     }
 
+    pub fn rename_album(&self, album_id: i64, new_name: &str) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute(
+            "UPDATE albums SET name = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![new_name.trim(), album_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_from_album(&self, album_id: i64, media_ids: &[i64]) -> DbResult<()> {
+        let mut conn = self.db.connect()?;
+        let tx = conn.transaction()?;
+        for &mid in media_ids {
+            tx.execute(
+                "DELETE FROM album_items WHERE album_id = ?1 AND media_id = ?2",
+                params![album_id, mid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn delete_album(&self, album_id: i64) -> DbResult<()> {
         let conn = self.db.connect()?;
         conn.execute("DELETE FROM albums WHERE id = ?1", params![album_id])?;

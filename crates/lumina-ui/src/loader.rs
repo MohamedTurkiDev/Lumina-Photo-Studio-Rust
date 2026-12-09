@@ -163,4 +163,18 @@ impl ImageLoader {
         self.full_in_flight = Some(media_id);
         let _ = self.full_tx.send(FullRequest { media_id, path, edit_json });
     }
+    pub fn get_cached_thumb(&self, media_id: i64) -> Option<&TextureHandle> {
+        self.textures.get(&media_id)
+    }
+
+    pub fn get_or_request_sized(&mut self, key: i64, path: PathBuf, max_dim: u32) -> Option<&TextureHandle> {
+        if self.textures.contains_key(&key) {
+            return self.textures.get(&key);
+        }
+        if !self.in_flight.contains(&key) && path.exists() {
+            self.in_flight.insert(key);
+            let _ = self.thumb_tx.send(ThumbRequest { media_id: key, path, max_dim });
+        }
+        None
+    }
 }

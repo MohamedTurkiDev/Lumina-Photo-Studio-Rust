@@ -1,5 +1,6 @@
 use crate::connection::Database;
 use crate::error::DbResult;
+use crate::media_repo::{MediaItem, MediaRepository};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ pub struct PersonRecord {
     pub cover_face_id: Option<i64>,
     pub is_hidden_from_memories: bool,
     pub face_count: i64,
+    pub cover_crop_relpath: Option<String>,
 }
 
 impl PersonRecord {
@@ -67,7 +69,7 @@ impl PeopleRepository {
         let conn = self.db.connect()?;
         conn.execute(
             "UPDATE people SET name = ?1, updated_at = datetime('now') WHERE id = ?2",
-            params![new_name, person_id],
+            params![new_name.trim(), person_id],
         )?;
         Ok(())
     }
@@ -86,15 +88,18 @@ impl PeopleRepository {
 
     pub fn list_people(&self, entity_type: Option<&str>) -> DbResult<Vec<PersonRecord>> {
         let conn = self.db.connect()?;
+        let base = "SELECT p.id, p.name, p.entity_type, p.species, p.cover_face_id, p.is_hidden_from_memories,
+                           (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS cnt,
+                           COALESCE(
+                               (SELECT f.crop_relpath FROM faces f WHERE f.id = p.cover_face_id LIMIT 1),
+                               (SELECT f.crop_relpath FROM faces f WHERE f.person_id = p.id AND f.crop_relpath IS NOT NULL LIMIT 1)
+                           ) AS cover_crop
+                    FROM people p";
         let sql = match entity_type {
-            Some(_) => "SELECT p.id, p.name, p.entity_type, p.species, p.cover_face_id, p.is_hidden_from_memories,
-                               (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS cnt
-                        FROM people p WHERE p.entity_type = ?1 ORDER BY cnt DESC, p.id ASC",
-            None => "SELECT p.id, p.name, p.entity_type, p.species, p.cover_face_id, p.is_hidden_from_memories,
-                            (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS cnt
-                     FROM people p ORDER BY cnt DESC, p.id ASC",
+            Some(_) => format!("{base} WHERE p.entity_type = ?1 ORDER BY cnt DESC, p.id ASC"),
+            None => format!("{base} ORDER BY cnt DESC, p.id ASC"),
         };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&sql)?;
         let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<PersonRecord> {
             Ok(PersonRecord {
                 id: r.get(0)?,
@@ -104,6 +109,7 @@ impl PeopleRepository {
                 cover_face_id: r.get(4)?,
                 is_hidden_from_memories: r.get::<_, i64>(5)? != 0,
                 face_count: r.get(6)?,
+                cover_crop_relpath: r.get(7)?,
             })
         };
         let rows = if let Some(et) = entity_type {
@@ -111,6 +117,24 @@ impl PeopleRepository {
         } else {
             stmt.query_map([], mapper)?.collect::<Result<Vec<_>, _>>()?
         };
+        Ok(rows)
+    }
+
+    pub fn list_media_for_person(&self, person_id: i64) -> DbResult<Vec<MediaItem>> {
+        let conn = self.db.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT m.id, m.file_path, m.original_filename, m.media_type, m.mime_type, m.file_size, m.sha256, m.phash,
+                    m.width, m.height, m.duration_ms, m.date_taken, m.date_added, m.file_mtime, m.camera_make, m.camera_model,
+                    m.gps_lat, m.gps_lon, m.orientation, m.is_favorite, m.is_archived, m.is_trashed, m.is_locked, m.import_mode,
+                    m.thumb_relpath, m.trashed_at, m.notes, m.location_label, m.quality_score, m.stack_id
+             FROM media_items m
+             JOIN faces f ON f.media_id = m.id
+             WHERE f.person_id = ?1 AND m.is_trashed = 0 AND m.is_locked = 0
+             ORDER BY m.date_taken DESC, m.id DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![person_id], MediaRepository::row_to_item)?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
