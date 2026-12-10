@@ -237,6 +237,13 @@ impl Lang {
             (Self::Fr, "Unmute") => "Son",
             (Self::Fr, "FFmpeg not found - click External Player to watch") => "FFmpeg introuvable - cliquez sur Lecteur externe pour lire",
 
+            // v1.7.0 Smart GPS & Faces + Portable Mode
+            (Self::Fr, "Scan GPS & Faces Now") => "Analyser GPS & Visages",
+            (Self::Fr, "Portable Mode (External Drive)") => "Mode Portable (Disque externe)",
+            (Self::Fr, "Standard Mode (Local AppData)") => "Mode Standard (AppData local)",
+            (Self::Fr, "Face Detection Model: Ready") => "Mod\u{00e8}le de d\u{00e9}tection faciale : Pr\u{00ea}t",
+            (Self::Fr, "Face Detection Model: Missing") => "Mod\u{00e8}le de d\u{00e9}tection faciale : Manquant",
+
             _ => key,
         }
     }

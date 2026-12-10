@@ -233,6 +233,10 @@ impl LuminaApp {
         };
         let repo = self.media_repo.clone();
         let thumb_dir = self.cfg.thumb_cache_dir.clone();
+        let people_repo = self.people_repo.clone();
+        let face_cache_dir = self.cfg.face_cache_dir.clone();
+        let models_dir = self.cfg.models_dir.clone();
+        let do_faces = self.cfg.config.face_recognition_enabled;
         let mode = self.cfg.config.default_import_mode.clone();
         let managed = PathBuf::from(&self.cfg.config.managed_library_dir);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -245,7 +249,7 @@ impl LuminaApp {
                 let _ = tx.send(BgTaskMsg::Finished { message: "Thumbnail cache error".into(), reload: false });
                 return;
             };
-            let engine = MediaImportEngine::new(repo, thumbs);
+            let engine = MediaImportEngine::new(repo.clone(), thumbs);
             let managed_opt = if mode == "copy" { Some(managed.as_path()) } else { None };
             let res = engine.run_import(&[folder], &mode, managed_opt, &cancel_bg, |done, total, fname| {
                 let _ = tx.send(BgTaskMsg::Progress {
@@ -257,7 +261,31 @@ impl LuminaApp {
             });
             let message = match res {
                 Ok(s) if s.cancelled => format!("Import cancelled ({} imported)", s.imported),
-                Ok(s) => format!("Imported {} new item(s) ({} skipped, {} errors)", s.imported, s.skipped, s.errors),
+                Ok(s) => {
+                    if do_faces && !cancel_bg.load(Ordering::Relaxed) {
+                        let scan = lumina_ai::run_smart_gps_and_faces_scan(
+                            &repo,
+                            &people_repo,
+                            &face_cache_dir,
+                            &[models_dir],
+                            &cancel_bg,
+                            |done, total, fname| {
+                                let _ = tx.send(BgTaskMsg::Progress {
+                                    done,
+                                    total,
+                                    label: format!("Scanning GPS & Faces ({done}/{total}): {fname}"),
+                                });
+                                ctx_bg.request_repaint();
+                            },
+                        );
+                        format!(
+                            "Imported {} item(s) | GPS: {} | Faces: {} ({} people)",
+                            s.imported, scan.gps_updated, scan.faces_found, scan.people_created
+                        )
+                    } else {
+                        format!("Imported {} new item(s) ({} skipped, {} errors)", s.imported, s.skipped, s.errors)
+                    }
+                }
                 Err(e) => format!("Import error: {e}"),
             };
             let _ = tx.send(BgTaskMsg::Finished { message, reload: true });
@@ -266,6 +294,54 @@ impl LuminaApp {
 
         self.active_task = Some(ActiveTask {
             title: "Importing media...".into(),
+            done: 0,
+            total: 0,
+            cancel,
+            rx,
+        });
+    }
+
+    fn start_smart_scan(&mut self, ctx: &egui::Context) {
+        if self.active_task.is_some() { return; }
+        let repo = self.media_repo.clone();
+        let people_repo = self.people_repo.clone();
+        let face_cache_dir = self.cfg.face_cache_dir.clone();
+        let models_dir = self.cfg.models_dir.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx_bg = ctx.clone();
+
+        thread::spawn(move || {
+            let scan = lumina_ai::run_smart_gps_and_faces_scan(
+                &repo,
+                &people_repo,
+                &face_cache_dir,
+                &[models_dir],
+                &cancel_bg,
+                |done, total, fname| {
+                    let _ = tx.send(BgTaskMsg::Progress {
+                        done,
+                        total,
+                        label: format!("Scanning GPS & Faces ({done}/{total}): {fname}"),
+                    });
+                    ctx_bg.request_repaint();
+                },
+            );
+            let message = if scan.model_found {
+                format!(
+                    "Scan complete | GPS: {} | Scanned: {} | Faces: {} ({} people)",
+                    scan.gps_updated, scan.photos_scanned, scan.faces_found, scan.people_created
+                )
+            } else {
+                format!("GPS updated: {} (face model version-RFB-320.onnx not found)", scan.gps_updated)
+            };
+            let _ = tx.send(BgTaskMsg::Finished { message, reload: true });
+            ctx_bg.request_repaint();
+        });
+
+        self.active_task = Some(ActiveTask {
+            title: "Scanning GPS & Faces...".into(),
             done: 0,
             total: 0,
             cancel,
@@ -1465,7 +1541,19 @@ impl eframe::App for LuminaApp {
                                     }
                                 });
                                 ui.label(egui::RichText::new(format!("Database: {}", self.cfg.db_path.display())).small().color(pal.text_secondary));
-                                ui.label(egui::RichText::new(format!("Offline AI Models Ready: {} / 9", self.model_count)).small().color(pal.text_secondary));
+                                let mode_lbl = if lumina_core::is_portable_mode() {
+                                    self.lang.t("Portable Mode (External Drive)")
+                                } else {
+                                    self.lang.t("Standard Mode (Local AppData)")
+                                };
+                                ui.label(egui::RichText::new(mode_lbl).small().color(pal.accent));
+                                let face_ready = lumina_ai::find_face_model(&[self.cfg.models_dir.clone()]).is_some();
+                                let face_lbl = self.lang.t(if face_ready { "Face Detection Model: Ready" } else { "Face Detection Model: Missing" });
+                                ui.label(egui::RichText::new(face_lbl).small().color(pal.text_secondary));
+                                ui.add_space(6.0);
+                                if ui.add_enabled(self.active_task.is_none(), egui::Button::new(egui::RichText::new(self.lang.t("Scan GPS & Faces Now")).strong())).clicked() {
+                                    self.start_smart_scan(ctx);
+                                }
                             });
                             ui.add_space(10.0);
                             apple_card(pal).show(ui, |ui| {

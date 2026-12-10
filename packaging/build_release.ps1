@@ -14,10 +14,11 @@ Write-Host "=== [Build 2/5] Compiling Universal Win 8.1/10/11 Binary (x86_64-win
 & cargo +nightly build --release -p lumina-app -Z build-std --target x86_64-win7-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw "cargo +nightly win7 build failed" }
 
-Write-Host "=== [Build 3/5] Staging Standalone Distribution Folder & Running Self-Check ===" -ForegroundColor Cyan
+Write-Host "=== [Build 3/5] Staging Standalone Distribution Folder (EXE + Icons + UltraFace + FFmpeg) ===" -ForegroundColor Cyan
 $distDir = Join-Path $Root "dist\Lumina_Photo_Studio_Rust"
 if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
 New-Item -ItemType Directory -Path "$distDir\assets\icons" -Force | Out-Null
+New-Item -ItemType Directory -Path "$distDir\assets\models" -Force | Out-Null
 
 $stagedExe = Join-Path $distDir "Lumina_Photo_Studio.exe"
 Copy-Item (Join-Path $Root "target\x86_64-win7-windows-msvc\release\lumina-app.exe") $stagedExe -Force
@@ -28,21 +29,22 @@ foreach ($f in @("lumina_icon.ico", "lumina_icon.png")) {
 if (Test-Path (Join-Path $Root "assets\icons")) {
     Copy-Item (Join-Path $Root "assets\icons\*.png") "$distDir\assets\icons\" -Force
 }
+$faceModel = Join-Path $Root "assets\models\version-RFB-320.onnx"
+if (Test-Path $faceModel) {
+    Copy-Item $faceModel "$distDir\assets\models\" -Force
+    Write-Host "  [OK] Staged pure-Rust UltraFace model (version-RFB-320.onnx)" -ForegroundColor Green
+}
 
 if ($BundleFFmpeg) {
-    $pyBin = "C:\Users\Kastich\Desktop\Lumina_Photos_Project\bin"
-    if (-not (Test-Path (Join-Path $pyBin "ffmpeg.exe"))) {
-        throw "Windows 8.1 ffmpeg.exe not found in $pyBin"
-    }
+    $ffSrc = @((Join-Path $Root "bin"), "C:\Users\Kastich\Desktop\Lumina_Photos_Project\bin") | Where-Object { Test-Path (Join-Path $_ "ffmpeg.exe") } | Select-Object -First 1
+    if (-not $ffSrc) { throw "Windows 8.1 ffmpeg.exe not found in bin\" }
     New-Item -ItemType Directory -Path "$distDir\bin" -Force | Out-Null
-    Copy-Item "$pyBin\ffmpeg.exe" "$distDir\bin\" -Force
-    if (Test-Path "$pyBin\ffprobe.exe") { Copy-Item "$pyBin\ffprobe.exe" "$distDir\bin\" -Force }
-    Get-ChildItem $pyBin -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item $_.FullName "$distDir\bin\" -Force
-    }
-    & "$distDir\bin\ffmpeg.exe" -version | Select-Object -First 1
+    Copy-Item "$ffSrc\ffmpeg.exe" "$distDir\bin\" -Force
+    if (Test-Path "$ffSrc\ffprobe.exe") { Copy-Item "$ffSrc\ffprobe.exe" "$distDir\bin\" -Force }
+    Get-ChildItem $ffSrc -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName "$distDir\bin\" -Force }
+    $ffVer = & "$distDir\bin\ffmpeg.exe" -version 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Staged ffmpeg.exe failed verification" }
-    Write-Host "  [OK] Bundled & verified Windows 8.1 FFmpeg inside dist\bin" -ForegroundColor Green
+    Write-Host "  [OK] Bundled & verified FFmpeg: $($ffVer[0])" -ForegroundColor Green
 }
 
 & $stagedExe --self-check

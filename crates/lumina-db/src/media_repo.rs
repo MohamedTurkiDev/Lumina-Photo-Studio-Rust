@@ -448,4 +448,23 @@ impl MediaRepository {
             |r| r.get(0),
         )?)
     }
+
+    pub fn update_media_exif(
+        &self,
+        media_id: i64,
+        date_taken: Option<&str>,
+        camera_make: Option<&str>,
+        camera_model: Option<&str>,
+        gps_lat: Option<f64>,
+        gps_lon: Option<f64>,
+        orientation: i32,
+        location_label: Option<&str>,
+    ) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute(
+            "UPDATE media_items SET date_taken = COALESCE(?1, date_taken), camera_make = COALESCE(?2, camera_make), camera_model = COALESCE(?3, camera_model), gps_lat = COALESCE(?4, gps_lat), gps_lon = COALESCE(?5, gps_lon), orientation = ?6, location_label = COALESCE(?7, location_label) WHERE id = ?8",
+            params![date_taken, camera_make, camera_model, gps_lat, gps_lon, orientation, location_label, media_id],
+        )?;
+        Ok(())
+    }
 }

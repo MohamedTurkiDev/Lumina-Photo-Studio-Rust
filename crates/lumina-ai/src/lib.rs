@@ -1,11 +1,13 @@
 pub mod duplicates;
 pub mod events;
+pub mod faces;
 pub mod memories;
 pub mod nl_search;
 pub mod registry;
 pub mod tokenizer;
 
 pub use duplicates::{find_exact_duplicates, find_similar_photos, sort_best_first, DuplicateGroup};
+pub use faces::{find_face_model, run_smart_gps_and_faces_scan, FaceDetector, SmartScanSummary, FACE_MODEL_FILENAME};
 pub use events::{detect_and_save_events, SuggestedEvent};
 pub use memories::{generate_memories, MemoryCard};
 pub use nl_search::{parse_natural_query, SearchCriteria};

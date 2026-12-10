@@ -1,5 +1,5 @@
 #define MyAppName "Lumina Photo Studio (Rust)"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.7.0"
 #define MyAppPublisher "Mohamed Turki"
 #define MyAppURL "https://github.com/MohamedTurkiDev/Lumina-Photo-Studio-Rust"
 #define MyAppExeName "Lumina_Photo_Studio.exe"
@@ -36,9 +36,11 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "openwith"; Description: "Register 'Open with Lumina Photo Studio' in Windows Explorer"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "portable"; Description: "Portable Mode (keep database & caches in install folder - best for External / USB Drives)"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\Lumina_Photo_Studio_Rust\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\assets\portable_marker.txt"; DestDir: "{app}"; DestName: "portable.txt"; Flags: ignoreversion; Tasks: portable
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\lumina_icon.ico"

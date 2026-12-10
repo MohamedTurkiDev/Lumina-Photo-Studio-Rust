@@ -1,0 +1,2 @@
+Lumina Photo Studio Portable Mode is ENABLED.
+While this file exists next to Lumina_Photo_Studio.exe, your database, thumbnails, and vault are stored in the local .\data folder (ideal for external hard drives and USB drives).

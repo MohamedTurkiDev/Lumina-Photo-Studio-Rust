@@ -3,8 +3,25 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Returns %LOCALAPPDATA%\Lumina Photo Studio (1:1 parity with Python v1.5.1).
+/// Returns true when portable.txt sits next to the executable (external/USB drive mode).
+pub fn is_portable_mode() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("portable.txt").is_file();
+        }
+    }
+    false
+}
+
+/// Returns <exe_dir>\data in Portable Mode, or %LOCALAPPDATA%\Lumina Photo Studio otherwise.
 pub fn get_default_data_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("portable.txt").is_file() {
+                return dir.join("data");
+            }
+        }
+    }
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         if !local.is_empty() {
             return PathBuf::from(local).join("Lumina Photo Studio");
@@ -38,7 +55,7 @@ fn default_face_cluster() -> f32 { 0.42 }
 fn default_face_uncertain() -> f32 { 0.52 }
 fn default_vault_lock() -> u32 { 5 }
 fn default_perf_mode() -> String { "auto".into() }
-fn default_update_repo() -> String { "MohamedTurkiDev/Lumina-Photo-Studio".into() }
+fn default_update_repo() -> String { "MohamedTurkiDev/Lumina-Photo-Studio-Rust".into() }
 fn default_win_w() -> u32 { 1360 }
 fn default_win_h() -> u32 { 860 }
 fn default_grid_thumb() -> u32 { 180 }

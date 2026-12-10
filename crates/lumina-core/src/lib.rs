@@ -9,7 +9,7 @@ pub mod vault;
 pub mod win_utils;
 
 pub use backup::{create_verified_backup, verify_backup_dir, BackupManifest, BackupSummary};
-pub use config::{get_default_data_dir, AppConfig, ConfigManager};
+pub use config::{get_default_data_dir, is_portable_mode, AppConfig, ConfigManager};
 pub use error::{LuminaError, Result};
 pub use http::https_get_bytes;
 pub use updater_net::{check_github_release, open_external_url, parse_github_release_json, ReleaseCheck};
@@ -37,7 +37,7 @@ mod tests {
         assert_eq!(reloaded.config.theme, "dark");
         assert_eq!(reloaded.config.grid_thumb_size, 240);
         assert_eq!(reloaded.config.slideshow_interval_sec, 8);
-        assert_eq!(reloaded.config.update_repo, "MohamedTurkiDev/Lumina-Photo-Studio");
+        assert_eq!(reloaded.config.update_repo, "MohamedTurkiDev/Lumina-Photo-Studio-Rust");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 use crate::error::MediaResult;
-use crate::formats::{classify_extension, MediaKind};
+use crate::exif::{extract_exif_metadata, format_unix_timestamp};
+use crate::formats::{apply_exif_orientation, classify_extension, MediaKind};
+use crate::geocoder::reverse_geocode_offline;
 use crate::hashing::{compute_dhash, compute_quality_score, compute_sha256};
 use crate::thumbnails::ThumbnailEngine;
 use lumina_db::{MediaRepository, NewMediaItem};
@@ -135,9 +137,16 @@ impl MediaImportEngine {
                 continue;
             };
 
+            let exif = if kind == MediaKind::Photo {
+                extract_exif_metadata(&target_path)
+            } else {
+                Default::default()
+            };
+
             let (width, height, phash, quality, thumb_rel) = if kind == MediaKind::Photo {
                 match image::open(&target_path) {
                     Ok(img) => {
+                        let img = apply_exif_orientation(img, exif.orientation);
                         let (w, h) = (img.width() as i32, img.height() as i32);
                         let dh = compute_dhash(&img);
                         let q = compute_quality_score(&img);
@@ -153,6 +162,19 @@ impl MediaImportEngine {
                 (None, None, None, 0.0, None)
             };
 
+            let date_taken = exif.date_taken.unwrap_or_else(|| {
+                if file_mtime > 1000.0 {
+                    format_unix_timestamp(file_mtime as i64)
+                } else {
+                    "2026-01-01 00:00:00".into()
+                }
+            });
+
+            let loc_label = match (exif.gps_lat, exif.gps_lon) {
+                (Some(lat), Some(lon)) => Some(reverse_geocode_offline(lat, lon)),
+                _ => None,
+            };
+
             let item = NewMediaItem {
                 file_path: target_str,
                 original_filename: fname.to_string(),
@@ -164,19 +186,31 @@ impl MediaImportEngine {
                 width,
                 height,
                 duration_ms: None,
-                date_taken: "2026-01-01 00:00:00".into(),
+                date_taken: date_taken.clone(),
                 file_mtime,
-                camera_make: None,
-                camera_model: None,
-                gps_lat: None,
-                gps_lon: None,
-                orientation: 1,
+                camera_make: exif.camera_make.clone(),
+                camera_model: exif.camera_model.clone(),
+                gps_lat: exif.gps_lat,
+                gps_lon: exif.gps_lon,
+                orientation: if exif.orientation > 0 { exif.orientation } else { 1 },
                 import_mode: if import_mode == "copy" { "copy" } else { "index" }.into(),
                 thumb_relpath: thumb_rel,
                 quality_score: quality,
             };
 
-            if self.repo.insert_media(&item).is_ok() {
+            if let Ok(new_id) = self.repo.insert_media(&item) {
+                if let Some(ref lbl) = loc_label {
+                    let _ = self.repo.update_media_exif(
+                        new_id,
+                        Some(&date_taken),
+                        exif.camera_make.as_deref(),
+                        exif.camera_model.as_deref(),
+                        exif.gps_lat,
+                        exif.gps_lon,
+                        item.orientation,
+                        Some(lbl.as_str()),
+                    );
+                }
                 summary.imported += 1;
             } else {
                 summary.errors += 1;

@@ -6,3 +6,4 @@ Cargo.lock
 /dist
 /dist_installer
 /assets/packs
+/bin/

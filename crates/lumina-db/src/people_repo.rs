@@ -147,4 +147,71 @@ impl PeopleRepository {
         tx.commit()?;
         Ok((faces_del, people_del))
     }
+
+    pub fn list_unscanned_face_photos(&self) -> DbResult<Vec<MediaItem>> {
+        let conn = self.db.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.file_path, m.original_filename, m.media_type, m.mime_type, m.file_size, m.sha256, m.phash,
+                    m.width, m.height, m.duration_ms, m.date_taken, m.date_added, m.file_mtime, m.camera_make, m.camera_model,
+                    m.gps_lat, m.gps_lon, m.orientation, m.is_favorite, m.is_archived, m.is_trashed, m.is_locked, m.import_mode,
+                    m.thumb_relpath, m.trashed_at, m.notes, m.location_label, m.quality_score, m.stack_id
+             FROM media_items m
+             LEFT JOIN ai_scan_state s ON s.media_id = m.id
+             WHERE m.media_type = 'photo' AND m.is_trashed = 0 AND m.is_locked = 0
+               AND (s.faces_engine IS NULL OR s.faces_engine = '')
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], MediaRepository::row_to_item)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_person_embeddings(&self) -> DbResult<Vec<(i64, Vec<f32>)>> {
+        let conn = self.db.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL AND embedding IS NOT NULL AND embedding_model = 'ultraface-rust-v1'",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let pid: i64 = r.get(0)?;
+                let blob: Vec<u8> = r.get(1)?;
+                Ok((pid, decode_vec_f32(&blob)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn insert_detected_face(
+        &self,
+        media_id: i64,
+        bbox: (f32, f32, f32, f32),
+        confidence: f32,
+        embedding: &[f32],
+        model_name: &str,
+        person_id: i64,
+        crop_relpath: &str,
+    ) -> DbResult<i64> {
+        let conn = self.db.connect()?;
+        let blob = encode_vec_f32(embedding);
+        conn.execute(
+            "INSERT INTO faces (media_id, entity_type, bbox_x, bbox_y, bbox_w, bbox_h, det_confidence, embedding, embedding_dim, embedding_model, person_id, crop_relpath) VALUES (?1, 'person', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![media_id, bbox.0, bbox.1, bbox.2, bbox.3, confidence, blob, embedding.len() as i64, model_name, person_id, crop_relpath],
+        )?;
+        let face_id = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE people SET cover_face_id = COALESCE(cover_face_id, ?1) WHERE id = ?2",
+            params![face_id, person_id],
+        )?;
+        Ok(face_id)
+    }
+
+    pub fn mark_faces_scanned(&self, media_id: i64, engine: &str) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute(
+            "INSERT INTO ai_scan_state (media_id, faces_engine, faces_scanned_at) VALUES (?1, ?2, datetime('now')) ON CONFLICT(media_id) DO UPDATE SET faces_engine = excluded.faces_engine, faces_scanned_at = excluded.faces_scanned_at",
+            params![media_id, engine],
+        )?;
+        Ok(())
+    }
 }
