@@ -122,6 +122,9 @@ pub struct LuminaApp {
 
     selected_ids: HashSet<i64>,
     last_clicked_row: Option<usize>,
+    marquee_anchor: Option<Pos2>,
+    marquee_dragged: bool,
+    marquee_base_selection: HashSet<i64>,
 
     search_query: String,
     granularity: String,
@@ -195,6 +198,9 @@ impl LuminaApp {
             duplicates: DuplicatesCleanerState::new(cc.egui_ctx.clone()),
             selected_ids: HashSet::new(),
             last_clicked_row: None,
+            marquee_anchor: None,
+            marquee_dragged: false,
+            marquee_base_selection: HashSet::new(),
             search_query: String::new(),
             granularity,
             dark_mode,
@@ -1660,7 +1666,62 @@ impl LuminaApp {
         let in_album = self.active_album.is_some();
         let in_trash = self.section == NavSection::Trash;
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, total_rows, |ui, row_range| {
+        let grid_clip_rect = ui.available_rect_before_wrap();
+        let marquee_zone = Rect::from_min_max(
+            grid_clip_rect.min,
+            Pos2::new((grid_clip_rect.right() - 18.0).max(grid_clip_rect.left()), grid_clip_rect.bottom()),
+        );
+        let (p_pressed, p_down, p_pos, ctrl_held) = ctx.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+                i.modifiers.ctrl,
+            )
+        });
+        if p_pressed && ui.rect_contains_pointer(marquee_zone) {
+            if let Some(pos) = p_pos {
+                self.marquee_anchor = Some(pos);
+                self.marquee_dragged = false;
+                self.marquee_base_selection = if ctrl_held {
+                    self.selected_ids.clone()
+                } else {
+                    HashSet::new()
+                };
+            }
+        }
+        let mut marquee_rect: Option<Rect> = None;
+        let mut just_finished_marquee = false;
+        if p_down {
+            if let (Some(anchor), Some(cur)) = (self.marquee_anchor, p_pos) {
+                if self.marquee_dragged || cur.distance(anchor) > 6.0 {
+                    self.marquee_dragged = true;
+                    let mr = Rect::from_two_pos(anchor, cur);
+                    marquee_rect = Some(mr);
+                    self.selected_ids = self.marquee_base_selection.clone();
+                    let fg = ctx
+                        .layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            egui::Id::new("lumina_marquee_box"),
+                        ))
+                        .with_clip_rect(grid_clip_rect);
+                    let fill = Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 45);
+                    fg.rect(
+                        mr.intersect(grid_clip_rect),
+                        Rounding::same(4.0),
+                        fill,
+                        Stroke::new(1.5_f32, pal.accent),
+                    );
+                }
+            }
+        } else if self.marquee_anchor.is_some() {
+            just_finished_marquee = self.marquee_dragged;
+            self.marquee_anchor = None;
+            self.marquee_dragged = false;
+            self.marquee_base_selection.clear();
+        }
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(false).show_rows(ui, row_h, total_rows, |ui, row_range| {
             for row in row_range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GRID_GAP;
@@ -1677,6 +1738,11 @@ impl LuminaApp {
                         let tpath = self.thumb_path_for(item);
 
                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(tile), Sense::click());
+                        if let Some(mr) = marquee_rect {
+                            if rect.intersects(mr) {
+                                self.selected_ids.insert(item_id);
+                            }
+                        }
                         let selected = self.selected_ids.contains(&item_id);
 
                         ui.painter().rect_filled(rect, Rounding::same(8.0), pal.surface_alt);
@@ -1721,7 +1787,7 @@ impl LuminaApp {
 
                         if resp.double_clicked() {
                             open_idx = Some(idx);
-                        } else if resp.clicked() {
+                        } else if resp.clicked() && !just_finished_marquee {
                             let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
                             if shift {
                                 if let Some(anchor) = self.last_clicked_row {
