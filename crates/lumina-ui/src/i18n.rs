@@ -65,7 +65,7 @@ impl Lang {
             (Self::Fr, "Favorites") => "Favoris",
             (Self::Fr, "Archive") => "Archives",
             (Self::Fr, "Trash") => "Corbeille",
-            (Self::Fr, "People & Pets") => "Personnes & Animaux",
+            (Self::Fr, "People") => "Personnes",
             (Self::Fr, "Places") => "Lieux",
             (Self::Fr, "Events") => "\u{00c9}v\u{00e9}nements",
             (Self::Fr, "Memories") => "Souvenirs",
@@ -239,6 +239,7 @@ impl Lang {
 
             // v1.7.0 Smart GPS & Faces + Portable Mode
             (Self::Fr, "Scan GPS & Faces Now") => "Analyser GPS & Visages",
+            (Self::Fr, "Reset & Re-scan Faces") => "R\u{00e9}initialiser & R\u{00e9}analyser les visages",
             (Self::Fr, "Portable Mode (External Drive)") => "Mode Portable (Disque externe)",
             (Self::Fr, "Standard Mode (Local AppData)") => "Mode Standard (AppData local)",
             (Self::Fr, "Face Detection Model: Ready") => "Mod\u{00e8}le de d\u{00e9}tection faciale : Pr\u{00ea}t",

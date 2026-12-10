@@ -170,7 +170,7 @@ impl PeopleRepository {
     pub fn list_person_embeddings(&self) -> DbResult<Vec<(i64, Vec<f32>)>> {
         let conn = self.db.connect()?;
         let mut stmt = conn.prepare(
-            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL AND embedding IS NOT NULL AND embedding_model = 'ultraface-rust-v1'",
+            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL AND embedding IS NOT NULL AND embedding_model = 'arcface-mbf-v1'",
         )?;
         let rows = stmt
             .query_map([], |r| {

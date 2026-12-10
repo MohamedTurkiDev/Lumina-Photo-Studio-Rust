@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 lumina-db = { path = "../lumina-db" }
 lumina-media = { path = "../lumina-media" }
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 tract-onnx = "0.21"
 serde = { workspace = true }
 serde_json = { workspace = true }

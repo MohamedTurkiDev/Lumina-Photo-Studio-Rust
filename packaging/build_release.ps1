@@ -29,10 +29,9 @@ foreach ($f in @("lumina_icon.ico", "lumina_icon.png")) {
 if (Test-Path (Join-Path $Root "assets\icons")) {
     Copy-Item (Join-Path $Root "assets\icons\*.png") "$distDir\assets\icons\" -Force
 }
-$faceModel = Join-Path $Root "assets\models\version-RFB-320.onnx"
-if (Test-Path $faceModel) {
-    Copy-Item $faceModel "$distDir\assets\models\" -Force
-    Write-Host "  [OK] Staged pure-Rust UltraFace model (version-RFB-320.onnx)" -ForegroundColor Green
+if (Test-Path (Join-Path $Root "assets\models")) {
+    Copy-Item (Join-Path $Root "assets\models\*.onnx") "$distDir\assets\models\" -Force
+    Write-Host "  [OK] Staged pure-Rust ONNX face models (UltraFace + ArcFace MobileFaceNet)" -ForegroundColor Green
 }
 
 if ($BundleFFmpeg) {
@@ -40,7 +39,6 @@ if ($BundleFFmpeg) {
     if (-not $ffSrc) { throw "Windows 8.1 ffmpeg.exe not found in bin\" }
     New-Item -ItemType Directory -Path "$distDir\bin" -Force | Out-Null
     Copy-Item "$ffSrc\ffmpeg.exe" "$distDir\bin\" -Force
-    if (Test-Path "$ffSrc\ffprobe.exe") { Copy-Item "$ffSrc\ffprobe.exe" "$distDir\bin\" -Force }
     Get-ChildItem $ffSrc -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName "$distDir\bin\" -Force }
     $ffVer = & "$distDir\bin\ffmpeg.exe" -version 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Staged ffmpeg.exe failed verification" }

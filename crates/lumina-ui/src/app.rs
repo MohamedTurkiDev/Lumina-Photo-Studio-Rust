@@ -67,7 +67,7 @@ impl NavSection {
             Self::Favorites => "Favorites",
             Self::Archive => "Archive",
             Self::Trash => "Trash",
-            Self::People => "People & Pets",
+            Self::People => "People",
             Self::Places => "Places",
             Self::Events => "Events",
             Self::Memories => "Memories",
@@ -122,6 +122,7 @@ pub struct LuminaApp {
 
     selected_ids: HashSet<i64>,
     last_clicked_row: Option<usize>,
+    theme_sync_frames: u8,
     marquee_anchor: Option<Pos2>,
     marquee_dragged: bool,
     marquee_base_selection: HashSet<i64>,
@@ -198,6 +199,7 @@ impl LuminaApp {
             duplicates: DuplicatesCleanerState::new(cc.egui_ctx.clone()),
             selected_ids: HashSet::new(),
             last_clicked_row: None,
+            theme_sync_frames: 0,
             marquee_anchor: None,
             marquee_dragged: false,
             marquee_base_selection: HashSet::new(),
@@ -307,7 +309,7 @@ impl LuminaApp {
         });
     }
 
-    fn start_smart_scan(&mut self, ctx: &egui::Context) {
+    fn start_smart_scan(&mut self, ctx: &egui::Context, reset_faces: bool) {
         if self.active_task.is_some() { return; }
         let repo = self.media_repo.clone();
         let people_repo = self.people_repo.clone();
@@ -319,6 +321,9 @@ impl LuminaApp {
         let ctx_bg = ctx.clone();
 
         thread::spawn(move || {
+            if reset_faces {
+                let _ = people_repo.wipe_all_biometrics();
+            }
             let scan = lumina_ai::run_smart_gps_and_faces_scan(
                 &repo,
                 &people_repo,
@@ -416,7 +421,7 @@ impl LuminaApp {
                 }
             }
             NavSection::People => {
-                self.people = self.people_repo.list_people(None).unwrap_or_default();
+                self.people = self.people_repo.list_people(Some("person")).unwrap_or_default();
                 if let Some(p) = &self.active_person {
                     self.items = self.people_repo.list_media_for_person(p.id).unwrap_or_default();
                 } else {
@@ -669,6 +674,10 @@ impl eframe::App for LuminaApp {
         self.poll_active_task();
         self.locked.check_auto_lock(self.cfg.config.vault_auto_lock_minutes);
         let pal = if self.dark_mode { DARK } else { LIGHT };
+        if self.theme_sync_frames < 3 {
+            apply_palette(ctx, pal);
+            self.theme_sync_frames += 1;
+        }
 
         if self.editor.open {
             match self.editor.show(ctx, pal) {
@@ -776,7 +785,7 @@ impl eframe::App for LuminaApp {
                     (
                         "DISCOVER",
                         &[
-                            (NavSection::People, "people", "People & Pets"),
+                            (NavSection::People, "people", "People"),
                             (NavSection::Places, "places", "Places"),
                             (NavSection::Events, "events", "Events"),
                             (NavSection::Memories, "memories", "Memories"),
@@ -1557,9 +1566,14 @@ impl eframe::App for LuminaApp {
                                 let face_lbl = self.lang.t(if face_ready { "Face Detection Model: Ready" } else { "Face Detection Model: Missing" });
                                 ui.label(egui::RichText::new(face_lbl).small().color(pal.text_secondary));
                                 ui.add_space(6.0);
-                                if ui.add_enabled(self.active_task.is_none(), egui::Button::new(egui::RichText::new(self.lang.t("Scan GPS & Faces Now")).strong())).clicked() {
-                                    self.start_smart_scan(ctx);
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui.add_enabled(self.active_task.is_none(), egui::Button::new(egui::RichText::new(self.lang.t("Scan GPS & Faces Now")).strong())).clicked() {
+                                        self.start_smart_scan(ctx, false);
+                                    }
+                                    if ui.add_enabled(self.active_task.is_none(), egui::Button::new(self.lang.t("Reset & Re-scan Faces"))).clicked() {
+                                        self.start_smart_scan(ctx, true);
+                                    }
+                                });
                             });
                             ui.add_space(10.0);
                             apple_card(pal).show(ui, |ui| {

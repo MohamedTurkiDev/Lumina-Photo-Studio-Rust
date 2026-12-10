@@ -1,5 +1,5 @@
 #define MyAppName "Lumina Photo Studio (Rust)"
-#define MyAppVersion "1.7.1"
+#define MyAppVersion "1.7.2"
 #define MyAppPublisher "Mohamed Turki"
 #define MyAppURL "https://github.com/MohamedTurkiDev/Lumina-Photo-Studio-Rust"
 #define MyAppExeName "Lumina_Photo_Studio.exe"
@@ -24,6 +24,8 @@ WizardImageFile=..\assets\wizard_sidebar.bmp
 WizardSmallImageFile=..\assets\wizard_header.bmp
 Compression=lzma2/ultra64
 SolidCompression=yes
+LZMADictionarySize=131072
+LZMANumFastBytes=273
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
