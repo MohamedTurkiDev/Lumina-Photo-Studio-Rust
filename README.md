@@ -1,10 +1,10 @@
 # Lumina Photo Studio (Native Rust Edition)
 
-A clean, unbloated, native Rust rebuild of **Lumina Photo Studio v1.7.3** for **Windows 8.1, 10, and 11 (64-bit)** — built with `x86_64-win7-windows-msvc` and static CRT (zero VC++ Redistributable required) while preserving 100% SQLite (`lumina.db` v1-v8 + FTS5), `config.json`, `media_edits`, and `LMV1` encrypted Locked Folder compatibility with `%LOCALAPPDATA%\Lumina Photo Studio`.
+A clean, unbloated, native Rust rebuild of **Lumina Photo Studio v1.7.4** for **Windows 8.1, 10, and 11 (64-bit)** — built with `x86_64-win7-windows-msvc` and static CRT (zero VC++ Redistributable required) while preserving 100% SQLite (`lumina.db` v1-v8 + FTS5), `config.json`, `media_edits`, and `LMV1` encrypted Locked Folder compatibility with `%LOCALAPPDATA%\Lumina Photo Studio`.
 
-## Verified Benchmarks (Python v1.7.3 vs. Rust Native)
+## Verified Benchmarks (Python v1.7.4 vs. Rust Native)
 
-| Metric | Python v1.7.3 (PyQt5) | Rust Native (`eframe`/`egui`) | Improvement |
+| Metric | Python v1.7.4 (PyQt5) | Rust Native (`eframe`/`egui`) | Improvement |
 | :--- | :---: | :---: | :---: |
 | **App Footprint (Disk)** | 719.02 MB | **9.5 MB** | **~75.7x smaller** |
 | **Cold `--self-check` Startup** | 2,664.6 ms | **123.9 ms** | **~21.5x faster** |

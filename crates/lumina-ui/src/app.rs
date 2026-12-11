@@ -778,7 +778,6 @@ impl eframe::App for LuminaApp {
                         &[
                             (NavSection::Albums, "albums", "Albums"),
                             (NavSection::Favorites, "favorites", "Favorites"),
-                            (NavSection::Archive, "archive", "Archive"),
                             (NavSection::Trash, "trash", "Trash"),
                         ],
                     ),
@@ -1749,7 +1748,58 @@ impl LuminaApp {
             self.marquee_base_selection.clear();
         }
 
+        let mut kb_moved_idx: Option<usize> = None;
+        if !self.items.is_empty() && !ctx.wants_keyboard_input() && !self.viewer.open && !self.editor.open {
+            let (k_left, k_right, k_up, k_down, k_enter, k_shift) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Enter),
+                    i.modifiers.shift,
+                )
+            });
+            let cur = self.last_clicked_row.filter(|&r| r < self.items.len());
+            if k_enter {
+                if let Some(c) = cur {
+                    open_idx = Some(c);
+                }
+            } else if k_left || k_right || k_up || k_down {
+                let next_idx = match cur {
+                    None => 0,
+                    Some(c) => {
+                        if k_left {
+                            c.saturating_sub(1)
+                        } else if k_right {
+                            (c + 1).min(self.items.len() - 1)
+                        } else if k_up {
+                            c.saturating_sub(cols)
+                        } else {
+                            (c + cols).min(self.items.len() - 1)
+                        }
+                    }
+                };
+                if !k_shift {
+                    self.selected_ids.clear();
+                }
+                if let Some(m) = self.items.get(next_idx) {
+                    self.selected_ids.insert(m.id);
+                }
+                self.last_clicked_row = Some(next_idx);
+                kb_moved_idx = Some(next_idx);
+            }
+        }
+
         egui::ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(false).show_rows(ui, row_h, total_rows, |ui, row_range| {
+            if let Some(t_idx) = kb_moved_idx {
+                let t_row = t_idx / cols;
+                if t_row < row_range.start {
+                    ui.scroll_with_delta(Vec2::new(0.0, row_h));
+                } else if t_row >= row_range.end {
+                    ui.scroll_with_delta(Vec2::new(0.0, -row_h));
+                }
+            }
             for row in row_range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GRID_GAP;
@@ -1766,6 +1816,7 @@ impl LuminaApp {
                         let tpath = self.thumb_path_for(item);
 
                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(tile), Sense::click());
+                        if kb_moved_idx == Some(idx) { ui.scroll_to_rect(rect, None); }
                         if let Some(mr) = marquee_rect {
                             if rect.intersects(mr) {
                                 self.selected_ids.insert(item_id);
