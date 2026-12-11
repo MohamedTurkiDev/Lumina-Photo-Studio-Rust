@@ -1,11 +1,12 @@
 use crate::i18n::tr;
 use crate::tokens::{apple_card, primary_button, Palette};
-use eframe::egui::{self, Color32, ColorImage, Context, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{self, Color32, ColorImage, Context, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
 use lumina_core::https_get_bytes;
 use lumina_db::PlaceCluster;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,30 +22,78 @@ struct TileResult {
     image: ColorImage,
 }
 
+struct TileQueue {
+    pending: Mutex<VecDeque<TileKey>>,
+    cv: Condvar,
+}
+
 pub struct PlacesMapState {
     center_lat: f64,
     center_lon: f64,
     zoom: i32,
     fitted_once: bool,
-    tx: Sender<TileKey>,
+    queue: Arc<TileQueue>,
     rx: Receiver<TileResult>,
     textures: HashMap<TileKey, TextureHandle>,
     in_flight: HashSet<TileKey>,
 }
 
+struct VisualPin {
+    pos: Pos2,
+    label: String,
+    media_ids: Vec<i64>,
+    cover_id: i64,
+}
+
+fn cover_uv(tex_size: Vec2, target_size: Vec2) -> Rect {
+    let tex_aspect = (tex_size.x / tex_size.y.max(1.0)).max(0.01);
+    let dst_aspect = (target_size.x / target_size.y.max(1.0)).max(0.01);
+    if tex_aspect > dst_aspect {
+        let ratio = dst_aspect / tex_aspect;
+        let m = (1.0 - ratio) * 0.5;
+        Rect::from_min_max(Pos2::new(m, 0.0), Pos2::new(1.0 - m, 1.0))
+    } else {
+        let ratio = tex_aspect / dst_aspect;
+        let m = (1.0 - ratio) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, m), Pos2::new(1.0, 1.0 - m))
+    }
+}
+
 impl PlacesMapState {
     pub fn new(ctx: Context, cache_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&cache_dir);
-        let (tx, req_rx) = mpsc::channel::<TileKey>();
+        let queue = Arc::new(TileQueue {
+            pending: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+        });
         let (res_tx, rx) = mpsc::channel::<TileResult>();
-        let ctx_bg = ctx;
 
-        thread::Builder::new()
-            .name("lumina-map-tiles".into())
-            .spawn(move || {
-                while let Ok(key) = req_rx.recv() {
+        // 6 parallel workers with LIFO priority so current viewport tiles load immediately
+        for worker_idx in 0..6 {
+            let q = Arc::clone(&queue);
+            let tx_res = res_tx.clone();
+            let cdir = cache_dir.clone();
+            let ctx_bg = ctx.clone();
+            let _ = thread::Builder::new()
+                .name(format!("lumina-map-{worker_idx}"))
+                .spawn(move || loop {
+                    let key = {
+                        let mut guard = match q.pending.lock() {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                        while guard.is_empty() {
+                            guard = match q.cv.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        guard.pop_back()
+                    };
+                    let Some(key) = key else { continue; };
+
                     let cache_name = format!("v2_{}_{}_{}_{}.tile", if key.dark { "d" } else { "l" }, key.z, key.x, key.y);
-                    let cache_file = cache_dir.join(cache_name);
+                    let cache_file = cdir.join(cache_name);
 
                     let bytes_opt = if cache_file.is_file() {
                         std::fs::read(&cache_file).ok()
@@ -54,12 +103,12 @@ impl PlacesMapState {
                         } else {
                             format!("/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
                         };
-                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.5.2")
+                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.7.3")
                             .ok()
                             .filter(|b| b.len() > 200)
                             .or_else(|| {
                                 let osm_path = format!("/{}/{}/{}.png", key.z, key.x, key.y);
-                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.5.2")
+                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.7.3")
                                     .ok()
                                     .filter(|b| b.len() > 200)
                             });
@@ -76,23 +125,38 @@ impl PlacesMapState {
                                 [rgba.width() as usize, rgba.height() as usize],
                                 rgba.as_raw(),
                             );
-                            let _ = res_tx.send(TileResult { key, image: ci });
+                            let _ = tx_res.send(TileResult { key, image: ci });
                             ctx_bg.request_repaint();
                         }
                     }
-                }
-            })
-            .expect("spawn map tile fetcher");
+                });
+        }
 
         Self {
             center_lat: 34.8,
             center_lon: 10.75,
             zoom: 6,
             fitted_once: false,
-            tx,
+            queue,
             rx,
             textures: HashMap::new(),
             in_flight: HashSet::new(),
+        }
+    }
+
+    fn enqueue_tile(&mut self, key: TileKey) {
+        if self.in_flight.contains(&key) {
+            return;
+        }
+        self.in_flight.insert(key);
+        if let Ok(mut guard) = self.queue.pending.lock() {
+            if guard.len() > 64 {
+                if let Some(dropped) = guard.pop_front() {
+                    self.in_flight.remove(&dropped);
+                }
+            }
+            guard.push_back(key);
+            self.queue.cv.notify_one();
         }
     }
 
@@ -133,7 +197,35 @@ impl PlacesMapState {
         self.fitted_once = true;
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, ctx: &Context, clusters: &[PlaceCluster], pal: Palette) -> Option<(String, Vec<i64>)> {
+    fn draw_parent_fallback(&self, painter: &egui::Painter, key: TileKey, trect: Rect) {
+        for dz in 1..=3 {
+            if key.z - dz < 1 { break; }
+            let shift = dz as u32;
+            let px = key.x >> shift;
+            let py = key.y >> shift;
+            let pkey = TileKey { dark: key.dark, z: key.z - dz, x: px, y: py };
+            if let Some(ptex) = self.textures.get(&pkey) {
+                let scale = (1 << shift) as f32;
+                let ox = (key.x - (px << shift)) as f32 / scale;
+                let oy = (key.y - (py << shift)) as f32 / scale;
+                let uv = Rect::from_min_max(Pos2::new(ox, oy), Pos2::new(ox + 1.0 / scale, oy + 1.0 / scale));
+                painter.image(ptex.id(), trect, uv, Color32::WHITE);
+                return;
+            }
+        }
+    }
+
+    pub fn show<F>(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        clusters: &[PlaceCluster],
+        mut get_thumb: F,
+        pal: Palette,
+    ) -> Option<(String, Vec<i64>)>
+    where
+        F: FnMut(i64) -> Option<(TextureId, Vec2)>,
+    {
         while let Ok(res) = self.rx.try_recv() {
             self.in_flight.remove(&res.key);
             let tex = ctx.load_texture(
@@ -164,7 +256,7 @@ impl PlacesMapState {
                     self.fit_clusters(clusters);
                 }
                 if ui.button("+").clicked() {
-                    self.zoom = (self.zoom + 1).min(16);
+                    self.zoom = (self.zoom + 1).min(17);
                 }
                 ui.label(format!("{} {}", tr("Zoom"), self.zoom));
                 if ui.button("-").clicked() {
@@ -174,9 +266,9 @@ impl PlacesMapState {
         });
         ui.add_space(6.0);
 
-        let map_h = (ui.available_height() * 0.62).clamp(280.0, 520.0);
+        let map_h = (ui.available_height() * 0.68).clamp(320.0, 600.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), map_h), Sense::click_and_drag());
-        let bg = if pal.dark { Color32::from_rgb(18, 22, 28) } else { Color32::from_rgb(218, 232, 242) };
+        let bg = if pal.dark { Color32::from_rgb(20, 25, 34) } else { Color32::from_rgb(218, 232, 242) };
         ui.painter().rect(rect, Rounding::same(14.0), bg, Stroke::new(1.0_f32, pal.separator));
 
         if resp.dragged() {
@@ -189,7 +281,7 @@ impl PlacesMapState {
         if resp.hovered() {
             let sy = ctx.input(|i| i.raw_scroll_delta.y);
             if sy > 4.0 {
-                self.zoom = (self.zoom + 1).min(16);
+                self.zoom = (self.zoom + 1).min(17);
             } else if sy < -4.0 {
                 self.zoom = (self.zoom - 1).max(2);
             }
@@ -197,12 +289,13 @@ impl PlacesMapState {
 
         let (center_px, center_py) = Self::latlon_to_world_px(self.center_lat, self.center_lon, self.zoom);
         let max_tile = 1i32 << self.zoom;
-        let min_tx = ((center_px - rect.width() as f64 * 0.5) / 256.0).floor() as i32 - 1;
-        let max_tx = ((center_px + rect.width() as f64 * 0.5) / 256.0).ceil() as i32 + 1;
-        let min_ty = (((center_py - rect.height() as f64 * 0.5) / 256.0).floor() as i32 - 1).max(0);
-        let max_ty = (((center_py + rect.height() as f64 * 0.5) / 256.0).ceil() as i32 + 1).min(max_tile - 1);
+        let min_tx = ((center_px - rect.width() as f64 * 0.5) / 256.0).floor() as i32;
+        let max_tx = ((center_px + rect.width() as f64 * 0.5) / 256.0).ceil() as i32;
+        let min_ty = (((center_py - rect.height() as f64 * 0.5) / 256.0).floor() as i32).max(0);
+        let max_ty = (((center_py + rect.height() as f64 * 0.5) / 256.0).ceil() as i32).min(max_tile - 1);
 
         let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
+        let mut missing_tiles: Vec<(f32, TileKey)> = Vec::new();
         for tx in min_tx..=max_tx {
             let wrap_x = tx.rem_euclid(max_tile);
             for ty in min_ty..=max_ty {
@@ -213,37 +306,107 @@ impl PlacesMapState {
                 if let Some(tex) = self.textures.get(&key) {
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                     painter.image(tex.id(), trect, uv, Color32::WHITE);
-                } else if !self.in_flight.contains(&key) {
-                    self.in_flight.insert(key);
-                    let _ = self.tx.send(key);
+                } else {
+                    self.draw_parent_fallback(&painter, key, trect);
+                    let dist = trect.center().distance(rect.center());
+                    missing_tiles.push((dist, key));
                 }
             }
         }
+        // Enqueue farthest first so LIFO pops center tiles first
+        missing_tiles.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, key) in missing_tiles {
+            self.enqueue_tile(key);
+        }
 
+        // Screen-space merge of overlapping pins into Snap-style photo cards
+        let mut pins: Vec<VisualPin> = Vec::new();
+        let safe_bounds = rect.shrink2(Vec2::new(26.0, 34.0));
         for c in clusters {
             let (px, py) = Self::latlon_to_world_px(c.lat, c.lon, self.zoom);
             let pos = Pos2::new(rect.center().x + (px - center_px) as f32, rect.center().y + (py - center_py) as f32);
-            if !rect.contains(pos) {
+            if !safe_bounds.contains(pos) {
                 continue;
             }
-            let r = (14.0 + (c.media_ids.len() as f32).sqrt() * 2.5).min(24.0);
-            painter.circle_filled(pos, r + 5.0, pal.accent_tint);
-            painter.circle_filled(pos, r, pal.accent);
-            painter.circle_stroke(pos, r, Stroke::new(2.0_f32, Color32::WHITE));
-            painter.text(pos, egui::Align2::CENTER_CENTER, c.media_ids.len().to_string(), egui::FontId::proportional(12.5), Color32::WHITE);
-            let pin_rect = Rect::from_center_size(pos, Vec2::splat(r * 2.2));
-            let presp = ui.interact(pin_rect, ui.id().with(("pin", &c.label)), Sense::click());
-            if presp.clicked() {
-                selected = Some((c.label.clone(), c.media_ids.clone()));
+            let cover = c.media_ids.first().copied().unwrap_or(0);
+            if let Some(existing) = pins.iter_mut().find(|p| p.pos.distance(pos) < 46.0) {
+                existing.media_ids.extend_from_slice(&c.media_ids);
+            } else {
+                pins.push(VisualPin {
+                    pos,
+                    label: c.label.clone(),
+                    media_ids: c.media_ids.clone(),
+                    cover_id: cover,
+                });
             }
-            presp.on_hover_text(format!("{} ({})", c.label, c.media_ids.len()));
         }
 
-        ui.add_space(12.0);
+        let badge_purple = Color32::from_rgb(168, 85, 247);
+        for (idx, pin) in pins.iter().enumerate() {
+            let card_size = Vec2::new(46.0, 58.0);
+            let card_rect = Rect::from_center_size(pin.pos, card_size);
+            let presp = ui.interact(card_rect.expand(4.0), ui.id().with(("photo_pin", idx, pin.cover_id)), Sense::click());
+            let draw_rect = if presp.hovered() { card_rect.expand(3.0) } else { card_rect };
+
+            // Soft shadow
+            painter.rect_filled(
+                draw_rect.translate(Vec2::new(0.0, 4.0)),
+                Rounding::same(11.0),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+            );
+
+            // Outer frame
+            let frame_color = if presp.hovered() { Color32::WHITE } else { Color32::from_rgb(192, 132, 252) };
+            painter.rect_filled(draw_rect, Rounding::same(10.0), pal.surface_alt);
+
+            // Rounded thumbnail image inside card
+            let inner = draw_rect.shrink(2.5);
+            if let Some((tid, tsize)) = get_thumb(pin.cover_id) {
+                let uv = cover_uv(tsize, inner.size());
+                egui::Image::new((tid, inner.size()))
+                    .uv(uv)
+                    .rounding(Rounding::same(8.0))
+                    .paint_at(ui, inner);
+            }
+            painter.rect_stroke(draw_rect, Rounding::same(10.0), Stroke::new(2.2_f32, frame_color));
+
+            // Top-right circular photo count badge
+            let count = pin.media_ids.len();
+            let badge_center = Pos2::new(draw_rect.right() - 2.0, draw_rect.top() + 2.0);
+            let badge_r = if count >= 100 { 12.5 } else { 10.5 };
+            painter.circle_filled(badge_center, badge_r, badge_purple);
+            painter.circle_stroke(badge_center, badge_r, Stroke::new(1.5_f32, Color32::WHITE));
+            painter.text(
+                badge_center,
+                egui::Align2::CENTER_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(if count >= 100 { 9.5 } else { 11.0 }),
+                Color32::WHITE,
+            );
+
+            if presp.clicked() {
+                selected = Some((pin.label.clone(), pin.media_ids.clone()));
+            }
+            presp.on_hover_text(format!("{} ({})", pin.label, count));
+        }
+
+        ui.add_space(10.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             for c in clusters {
                 apple_card(pal).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let (trect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        ui.painter().rect_filled(trect, Rounding::same(8.0), pal.surface_alt);
+                        if let Some(&mid) = c.media_ids.first() {
+                            if let Some((tid, tsize)) = get_thumb(mid) {
+                                let uv = cover_uv(tsize, trect.size());
+                                egui::Image::new((tid, trect.size()))
+                                    .uv(uv)
+                                    .rounding(Rounding::same(8.0))
+                                    .paint_at(ui, trect);
+                            }
+                        }
+                        ui.add_space(6.0);
                         ui.vertical(|ui| {
                             ui.strong(&c.label);
                             ui.label(egui::RichText::new(format!("{:.4}, {:.4}  |  {} {}", c.lat, c.lon, c.media_ids.len(), tr("items"))).small().color(pal.text_secondary));
@@ -255,7 +418,7 @@ impl PlacesMapState {
                             if ui.button(tr("Center on Map")).clicked() {
                                 self.center_lat = c.lat;
                                 self.center_lon = c.lon;
-                                self.zoom = 12;
+                                self.zoom = 13;
                             }
                         });
                     });

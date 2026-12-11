@@ -1421,7 +1421,21 @@ impl eframe::App for LuminaApp {
                     }
 
                     NavSection::Places => {
-                        if let Some((label, ids)) = self.places_map.show(ui, ctx, &self.places, pal) {
+                        let mut place_thumbs: std::collections::HashMap<i64, PathBuf> = std::collections::HashMap::new();
+                        for c in &self.places {
+                            if let Some(&mid) = c.media_ids.first() {
+                                if let Some(item) = self.items.iter().find(|m| m.id == mid) {
+                                    place_thumbs.insert(mid, self.thumb_path_for(item));
+                                }
+                            }
+                        }
+                        let loader = &mut self.loader;
+                        let mut get_thumb = |id: i64| -> Option<(egui::TextureId, Vec2)> {
+                            let tpath = place_thumbs.get(&id)?.clone();
+                            let tex = loader.get_or_request_thumb(id, tpath)?;
+                            Some((tex.id(), tex.size_vec2()))
+                        };
+                        if let Some((label, ids)) = self.places_map.show(ui, ctx, &self.places, &mut get_thumb, pal) {
                             let set: HashSet<i64> = ids.into_iter().collect();
                             self.items.retain(|m| set.contains(&m.id));
                             self.active_place_label = Some(label);
