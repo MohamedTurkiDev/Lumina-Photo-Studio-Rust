@@ -4,7 +4,9 @@ use lumina_db::{LibraryScope, MediaRepository, PeopleRepository};
 use lumina_media::{apply_exif_orientation, extract_exif_metadata, reverse_geocode_offline};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use tract_onnx::prelude::*;
 
 pub const FACE_MODEL_FILENAME: &str = "version-RFB-320.onnx";
@@ -12,6 +14,7 @@ pub const FACE_REC_FILENAME: &str = "w600k_mbf.onnx";
 const DET_W: usize = 320;
 const DET_H: usize = 240;
 const REC_SIZE: usize = 112;
+const MAX_EXEMPLARS: usize = 12;
 
 #[derive(Debug, Clone)]
 pub struct DetectedFace {
@@ -42,6 +45,31 @@ pub struct FaceRecognizer {
     model: RunnableModel,
 }
 
+fn worker_count() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .saturating_sub(1)
+        .clamp(2, 6)
+}
+
+fn fast_downscale_for_faces(img: DynamicImage) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let max_dim = w.max(h);
+    if max_dim <= 1280 {
+        return img;
+    }
+    let mid = if max_dim > 2560 {
+        let s = 1920.0 / max_dim as f32;
+        img.resize_exact(((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1), FilterType::Nearest)
+    } else {
+        img
+    };
+    let (mw, mh) = (mid.width(), mid.height());
+    let s = 1280.0 / mw.max(mh) as f32;
+    mid.resize_exact(((mw as f32 * s) as u32).max(1), ((mh as f32 * s) as u32).max(1), FilterType::Triangle)
+}
+
 fn find_model_file(filename: &str, extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -54,7 +82,7 @@ fn find_model_file(filename: &str, extra_dirs: &[PathBuf]) -> Option<PathBuf> {
         candidates.push(d.join(filename));
     }
     candidates.push(PathBuf::from("assets").join("models").join(filename));
-    candidates.push(PathBuf::from(r"C:\Users\Kastich\Desktop\Lumina_Photo_Studio_Rust\assets\models").join(filename));
+    candidates.push(PathBuf::from(r"D:\Lumina_Photo_Studio_Rust\assets\models").join(filename));
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -148,7 +176,7 @@ impl FaceDetector {
             let y2 = boxes_sl[i * 4 + 3].clamp(0.0, 1.0);
             let fw = x2 - x1;
             let fh = y2 - y1;
-            if fw * orig_w >= 28.0 && fh * orig_h >= 28.0 {
+            if fw * orig_w >= 24.0 && fh * orig_h >= 24.0 {
                 raw_faces.push(DetectedFace { x: x1, y: y1, w: fw, h: fh, score });
             }
         }
@@ -212,30 +240,81 @@ impl FaceRecognizer {
 struct PersonCluster {
     person_id: i64,
     centroid: Vec<f32>,
-    samples: Vec<Vec<f32>>,
+    emb_sum: Vec<f32>,
+    total_count: usize,
+    exemplars: Vec<Vec<f32>>,
 }
 
 impl PersonCluster {
-    fn recompute_centroid(&mut self) {
-        if self.samples.is_empty() { return; }
-        let dim = self.samples[0].len();
-        let mut sum = vec![0.0_f32; dim];
-        for s in &self.samples {
-            if s.len() == dim {
-                for (acc, &v) in sum.iter_mut().zip(s.iter()) {
-                    *acc += v;
-                }
+    fn from_existing(person_id: i64, samples: Vec<Vec<f32>>) -> Self {
+        let mut c = Self {
+            person_id,
+            centroid: Vec::new(),
+            emb_sum: Vec::new(),
+            total_count: 0,
+            exemplars: Vec::new(),
+        };
+        for s in samples {
+            c.add_sample(s);
+        }
+        c
+    }
+
+    fn add_sample(&mut self, emb: Vec<f32>) {
+        if emb.is_empty() { return; }
+        if self.emb_sum.len() != emb.len() {
+            self.emb_sum = vec![0.0_f32; emb.len()];
+        }
+        for (acc, &v) in self.emb_sum.iter_mut().zip(emb.iter()) {
+            *acc += v;
+        }
+        self.total_count += 1;
+        let mut norm_c = self.emb_sum.clone();
+        l2_normalize(&mut norm_c);
+        self.centroid = norm_c;
+
+        if self.exemplars.len() < MAX_EXEMPLARS {
+            self.exemplars.push(emb);
+        } else if cosine_sim(&self.centroid, &emb) < 0.78 {
+            let slot = self.total_count % MAX_EXEMPLARS;
+            self.exemplars[slot] = emb;
+        }
+    }
+
+    fn merge_from(&mut self, other: &mut PersonCluster) {
+        if other.emb_sum.len() == self.emb_sum.len() {
+            for (acc, &v) in self.emb_sum.iter_mut().zip(other.emb_sum.iter()) {
+                *acc += v;
+            }
+            self.total_count += other.total_count;
+            let mut norm_c = self.emb_sum.clone();
+            l2_normalize(&mut norm_c);
+            self.centroid = norm_c;
+        }
+        for ex in other.exemplars.drain(..) {
+            if self.exemplars.len() < MAX_EXEMPLARS {
+                self.exemplars.push(ex);
             }
         }
-        l2_normalize(&mut sum);
-        self.centroid = sum;
     }
 
     fn similarity(&self, emb: &[f32]) -> f32 {
         let c_sim = cosine_sim(&self.centroid, emb);
-        let best_sample = self.samples.iter().map(|s| cosine_sim(s, emb)).fold(0.0_f32, f32::max);
-        c_sim.max(best_sample * 0.96)
+        let best_ex = self.exemplars.iter().map(|s| cosine_sim(s, emb)).fold(0.0_f32, f32::max);
+        c_sim.max(best_ex * 0.96)
     }
+}
+
+struct WorkerFaceHit {
+    face: DetectedFace,
+    emb: Vec<f32>,
+    crop_name: String,
+}
+
+struct WorkerPhotoResult {
+    item_id: i64,
+    filename: String,
+    hits: Vec<WorkerFaceHit>,
 }
 
 pub fn run_smart_gps_and_faces_scan<F>(
@@ -251,60 +330,87 @@ where
 {
     let mut summary = SmartScanSummary::default();
     let _ = std::fs::create_dir_all(face_cache_dir);
+    let n_workers = worker_count();
 
-    // Phase 1: EXIF GPS & offline city labels
+    // Phase 1: Parallel EXIF GPS & offline city labels
     if let Ok(all_photos) = media_repo.list_scope(LibraryScope::Photos, "newest") {
         let need_gps: Vec<_> = all_photos
             .into_iter()
             .filter(|m| m.gps_lat.is_none() || m.location_label.is_none())
             .collect();
         let tot = need_gps.len();
-        for (i, m) in need_gps.iter().enumerate() {
-            if cancel_flag.load(Ordering::Relaxed) { return summary; }
-            if i % 5 == 0 {
-                on_progress(i + 1, tot.max(1), &format!("GPS ({}/{})", i + 1, tot));
-            }
-            if let (Some(lat), Some(lon)) = (m.gps_lat, m.gps_lon) {
-                if m.location_label.is_none() {
-                    let lbl = reverse_geocode_offline(lat, lon);
-                    if media_repo.update_media_exif(m.id, None, None, None, Some(lat), Some(lon), m.orientation, Some(&lbl)).is_ok() {
-                        summary.gps_updated += 1;
+        if tot > 0 {
+            let cursor = AtomicUsize::new(0);
+            thread::scope(|s| {
+                let (tx, rx) = mpsc::sync_channel(64);
+                for _ in 0..n_workers.min(tot) {
+                    let tx_w = tx.clone();
+                    let cur = &cursor;
+                    let items_ref = &need_gps;
+                    s.spawn(move || loop {
+                        if cancel_flag.load(Ordering::Relaxed) { break; }
+                        let i = cur.fetch_add(1, Ordering::Relaxed);
+                        if i >= items_ref.len() { break; }
+                        let m = &items_ref[i];
+                        let update = if let (Some(lat), Some(lon)) = (m.gps_lat, m.gps_lon) {
+                            if m.location_label.is_none() {
+                                let lbl = reverse_geocode_offline(lat, lon);
+                                Some((m.id, None, None, None, lat, lon, m.orientation, lbl))
+                            } else {
+                                None
+                            }
+                        } else {
+                            let p = Path::new(&m.file_path);
+                            if p.is_file() {
+                                let exif = extract_exif_metadata(p);
+                                if let (Some(lat), Some(lon)) = (exif.gps_lat, exif.gps_lon) {
+                                    let lbl = reverse_geocode_offline(lat, lon);
+                                    let ori = if exif.orientation > 0 { exif.orientation } else { m.orientation };
+                                    Some((m.id, exif.date_taken, exif.camera_make, exif.camera_model, lat, lon, ori, lbl))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if tx_w.send(update).is_err() { break; }
+                    });
+                }
+                drop(tx);
+                let mut done = 0usize;
+                for upd in rx {
+                    done += 1;
+                    if done % 10 == 0 || done == tot {
+                        on_progress(done, tot, &format!("GPS ({done}/{tot})"));
+                    }
+                    if let Some((id, dt, mk, md, lat, lon, ori, lbl)) = upd {
+                        if media_repo.update_media_exif(
+                            id,
+                            dt.as_deref(),
+                            mk.as_deref(),
+                            md.as_deref(),
+                            Some(lat),
+                            Some(lon),
+                            ori,
+                            Some(&lbl),
+                        ).is_ok() {
+                            summary.gps_updated += 1;
+                        }
                     }
                 }
-                continue;
-            }
-            let p = PathBuf::from(&m.file_path);
-            if !p.is_file() { continue; }
-            let exif = extract_exif_metadata(&p);
-            if let (Some(lat), Some(lon)) = (exif.gps_lat, exif.gps_lon) {
-                let lbl = reverse_geocode_offline(lat, lon);
-                if media_repo.update_media_exif(
-                    m.id,
-                    exif.date_taken.as_deref(),
-                    exif.camera_make.as_deref(),
-                    exif.camera_model.as_deref(),
-                    Some(lat),
-                    Some(lon),
-                    if exif.orientation > 0 { exif.orientation } else { m.orientation },
-                    Some(&lbl),
-                ).is_ok() {
-                    summary.gps_updated += 1;
-                }
-            }
+            });
         }
     }
+    if cancel_flag.load(Ordering::Relaxed) { return summary; }
 
-    // Phase 2: UltraFace Detection + ArcFace MobileFaceNet 512-d Recognition
+    // Phase 2: Parallel UltraFace Detection + ArcFace MobileFaceNet 512-d Recognition
     let Some(det_path) = find_face_model(extra_model_dirs) else {
-        return summary;
-    };
-    let Ok(detector) = FaceDetector::load(&det_path) else {
         return summary;
     };
     summary.model_found = true;
 
-    let recognizer = find_face_recognizer(extra_model_dirs).and_then(|p| FaceRecognizer::load(&p).ok());
-    let Some(recognizer) = recognizer else {
+    let Some(rec_path) = find_face_recognizer(extra_model_dirs) else {
         return summary;
     };
     summary.arcface_active = true;
@@ -312,8 +418,10 @@ where
     let Ok(unscanned) = people_repo.list_unscanned_face_photos() else {
         return summary;
     };
+    if unscanned.is_empty() {
+        return summary;
+    }
 
-    // Load existing ArcFace clusters grouped by person_id
     let mut by_pid: HashMap<i64, Vec<Vec<f32>>> = HashMap::new();
     for (pid, emb) in people_repo.list_person_embeddings().unwrap_or_default() {
         if emb.len() == 512 {
@@ -322,89 +430,116 @@ where
     }
     let mut clusters: Vec<PersonCluster> = by_pid
         .into_iter()
-        .map(|(person_id, samples)| {
-            let mut c = PersonCluster { person_id, centroid: Vec::new(), samples };
-            c.recompute_centroid();
-            c
-        })
+        .map(|(person_id, samples)| PersonCluster::from_existing(person_id, samples))
         .collect();
 
     let total = unscanned.len();
     const MATCH_THRESHOLD: f32 = 0.36;
+    let cursor = AtomicUsize::new(0);
 
-    for (idx, item) in unscanned.iter().enumerate() {
-        if cancel_flag.load(Ordering::Relaxed) { break; }
-        on_progress(idx + 1, total.max(1), &item.original_filename);
-        let p = PathBuf::from(&item.file_path);
-        if let Ok(img) = image::open(&p) {
-            let img = apply_exif_orientation(img, item.orientation);
-            let iw = img.width();
-            let ih = img.height();
-            if let Ok(faces) = detector.detect(&img, 0.82) {
-                for (f_i, f) in faces.iter().enumerate() {
-                    let fw_px = f.w * iw as f32;
-                    let fh_px = f.h * ih as f32;
-                    let side = fw_px.max(fh_px) * 1.15;
-                    let mid_x = (f.x + f.w * 0.5) * iw as f32;
-                    let mid_y = (f.y + f.h * 0.5) * ih as f32;
-                    let rx = (mid_x - side * 0.5).max(0.0) as u32;
-                    let ry = (mid_y - side * 0.5).max(0.0) as u32;
-                    let rw = (side as u32).min(iw.saturating_sub(rx)).max(16);
-                    let rh = (side as u32).min(ih.saturating_sub(ry)).max(16);
-                    let rec_crop = img.crop_imm(rx, ry, rw, rh);
-                    let Ok(emb) = recognizer.embed(&rec_crop) else { continue; };
+    thread::scope(|s| {
+        let (tx, rx) = mpsc::sync_channel::<WorkerPhotoResult>(32);
+        for _ in 0..n_workers.min(total) {
+            let tx_w = tx.clone();
+            let cur = &cursor;
+            let items_ref = &unscanned;
+            let det_p = &det_path;
+            let rec_p = &rec_path;
+            s.spawn(move || {
+                let Ok(detector) = FaceDetector::load(det_p) else { return; };
+                let Ok(recognizer) = FaceRecognizer::load(rec_p) else { return; };
+                loop {
+                    if cancel_flag.load(Ordering::Relaxed) { break; }
+                    let i = cur.fetch_add(1, Ordering::Relaxed);
+                    if i >= items_ref.len() { break; }
+                    let item = &items_ref[i];
+                    let mut hits = Vec::new();
+                    let p = Path::new(&item.file_path);
+                    if let Ok(raw_img) = image::open(p) {
+                        let small = fast_downscale_for_faces(raw_img);
+                        let img = apply_exif_orientation(small, item.orientation);
+                        let iw = img.width();
+                        let ih = img.height();
+                        if let Ok(faces) = detector.detect(&img, 0.82) {
+                            for (f_i, f) in faces.into_iter().enumerate() {
+                                let fw_px = f.w * iw as f32;
+                                let fh_px = f.h * ih as f32;
+                                let side = fw_px.max(fh_px) * 1.15;
+                                let mid_x = (f.x + f.w * 0.5) * iw as f32;
+                                let mid_y = (f.y + f.h * 0.5) * ih as f32;
+                                let rx = (mid_x - side * 0.5).max(0.0) as u32;
+                                let ry = (mid_y - side * 0.5).max(0.0) as u32;
+                                let rw = (side as u32).min(iw.saturating_sub(rx)).max(16);
+                                let rh = (side as u32).min(ih.saturating_sub(ry)).max(16);
+                                let rec_crop = img.crop_imm(rx, ry, rw, rh);
+                                let Ok(emb) = recognizer.embed(&rec_crop) else { continue; };
 
-                    let av_side = fw_px.max(fh_px) * 1.45;
-                    let ax = (mid_x - av_side * 0.5).max(0.0) as u32;
-                    let ay = (mid_y - av_side * 0.5).max(0.0) as u32;
-                    let aw = (av_side as u32).min(iw.saturating_sub(ax)).max(16);
-                    let ah = (av_side as u32).min(ih.saturating_sub(ay)).max(16);
-                    let avatar_crop = img.crop_imm(ax, ay, aw, ah);
+                                let av_side = fw_px.max(fh_px) * 1.45;
+                                let ax = (mid_x - av_side * 0.5).max(0.0) as u32;
+                                let ay = (mid_y - av_side * 0.5).max(0.0) as u32;
+                                let aw = (av_side as u32).min(iw.saturating_sub(ax)).max(16);
+                                let ah = (av_side as u32).min(ih.saturating_sub(ay)).max(16);
+                                let avatar_crop = img.crop_imm(ax, ay, aw, ah);
+                                let crop_name = format!("face_{}_{}.jpg", item.id, f_i);
+                                let crop_path = face_cache_dir.join(&crop_name);
+                                let thumb = avatar_crop.resize_exact(160, 160, FilterType::Triangle);
+                                let _ = thumb.save(&crop_path);
 
-                    let mut best_idx: Option<(usize, f32)> = None;
-                    for (ci, cl) in clusters.iter().enumerate() {
-                        let sim = cl.similarity(&emb);
-                        if sim >= MATCH_THRESHOLD && best_idx.map(|(_, bs)| sim > bs).unwrap_or(true) {
-                            best_idx = Some((ci, sim));
+                                hits.push(WorkerFaceHit { face: f, emb, crop_name });
+                            }
                         }
                     }
-
-                    let (person_id, cluster_idx) = if let Some((ci, _)) = best_idx {
-                        (clusters[ci].person_id, ci)
-                    } else if let Ok(new_pid) = people_repo.create_person(None, "person", None) {
-                        summary.people_created += 1;
-                        clusters.push(PersonCluster { person_id: new_pid, centroid: emb.clone(), samples: Vec::new() });
-                        (new_pid, clusters.len() - 1)
-                    } else {
-                        continue;
-                    };
-
-                    let crop_name = format!("face_{}_{}.jpg", item.id, f_i);
-                    let crop_path = face_cache_dir.join(&crop_name);
-                    let thumb = avatar_crop.resize_exact(160, 160, FilterType::Triangle);
-                    let _ = thumb.save(&crop_path);
-
-                    if people_repo.insert_detected_face(
-                        item.id,
-                        (f.x, f.y, f.w, f.h),
-                        f.score,
-                        &emb,
-                        "arcface-mbf-v1",
-                        person_id,
-                        &crop_name,
-                    ).is_ok() {
-                        clusters[cluster_idx].samples.push(emb);
-                        clusters[cluster_idx].recompute_centroid();
-                        summary.faces_found += 1;
+                    if tx_w.send(WorkerPhotoResult {
+                        item_id: item.id,
+                        filename: item.original_filename.clone(),
+                        hits,
+                    }).is_err() {
+                        break;
                     }
                 }
-            }
+            });
         }
-        let _ = people_repo.mark_faces_scanned(item.id, "arcface-mbf-v1");
-        summary.photos_scanned += 1;
-    }
+        drop(tx);
 
-    // Phase 3: Post-scan automatic centroid merge pass to collapse any split clusters
+        for res in rx {
+            summary.photos_scanned += 1;
+            on_progress(summary.photos_scanned, total, &res.filename);
+            for hit in res.hits {
+                let mut best_idx: Option<(usize, f32)> = None;
+                for (ci, cl) in clusters.iter().enumerate() {
+                    let sim = cl.similarity(&hit.emb);
+                    if sim >= MATCH_THRESHOLD && best_idx.map(|(_, bs)| sim > bs).unwrap_or(true) {
+                        best_idx = Some((ci, sim));
+                    }
+                }
+                let (person_id, cluster_idx) = if let Some((ci, _)) = best_idx {
+                    (clusters[ci].person_id, ci)
+                } else if let Ok(new_pid) = people_repo.create_person(None, "person", None) {
+                    summary.people_created += 1;
+                    clusters.push(PersonCluster::from_existing(new_pid, Vec::new()));
+                    (new_pid, clusters.len() - 1)
+                } else {
+                    continue;
+                };
+
+                if people_repo.insert_detected_face(
+                    res.item_id,
+                    (hit.face.x, hit.face.y, hit.face.w, hit.face.h),
+                    hit.face.score,
+                    &hit.emb,
+                    "arcface-mbf-v1",
+                    person_id,
+                    &hit.crop_name,
+                ).is_ok() {
+                    clusters[cluster_idx].add_sample(hit.emb);
+                    summary.faces_found += 1;
+                }
+            }
+            let _ = people_repo.mark_faces_scanned(res.item_id, "arcface-mbf-v1");
+        }
+    });
+
+    // Phase 3: Post-scan automatic centroid merge pass
     let mut merged_away: Vec<bool> = vec![false; clusters.len()];
     for i in 0..clusters.len() {
         if merged_away[i] { continue; }
@@ -414,9 +549,8 @@ where
                 let target_pid = clusters[i].person_id;
                 let source_pid = clusters[j].person_id;
                 if people_repo.merge_people(source_pid, target_pid).is_ok() {
-                    let moved = std::mem::take(&mut clusters[j].samples);
-                    clusters[i].samples.extend(moved);
-                    clusters[i].recompute_centroid();
+                    let (left, right) = clusters.split_at_mut(j);
+                    left[i].merge_from(&mut right[0]);
                     merged_away[j] = true;
                 }
             }

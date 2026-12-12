@@ -270,7 +270,7 @@ impl LuminaApp {
             let message = match res {
                 Ok(s) if s.cancelled => format!("Import cancelled ({} imported)", s.imported),
                 Ok(s) => {
-                    if do_faces && !cancel_bg.load(Ordering::Relaxed) {
+                    if do_faces && s.imported > 0 && s.imported <= 150 && !cancel_bg.load(Ordering::Relaxed) {
                         let scan = lumina_ai::run_smart_gps_and_faces_scan(
                             &repo,
                             &people_repo,
@@ -291,7 +291,7 @@ impl LuminaApp {
                             s.imported, scan.gps_updated, scan.faces_found, scan.people_created
                         )
                     } else {
-                        format!("Imported {} new item(s) ({} skipped, {} errors)", s.imported, s.skipped, s.errors)
+                        if do_faces && s.imported > 150 { format!("Imported {} items! Run Settings -> Scan GPS & Faces Now for multi-core scan.", s.imported) } else { format!("Imported {} new item(s) ({} skipped, {} errors)", s.imported, s.skipped, s.errors) }
                     }
                 }
                 Err(e) => format!("Import error: {e}"),
