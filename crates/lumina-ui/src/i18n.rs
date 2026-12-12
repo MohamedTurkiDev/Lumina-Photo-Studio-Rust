@@ -225,6 +225,7 @@ impl Lang {
             (Self::Fr, "Software Update") => "Mise \u{00e0} jour logicielle",
             (Self::Fr, "Check for Updates") => "Rechercher des mises \u{00e0} jour",
             (Self::Fr, "Checking...") => "V\u{00e9}rification...",
+            (Self::Fr, "Download Update") => "T\u{00e9}l\u{00e9}charger la mise \u{00e0} jour",
             (Self::Fr, "Update available:") => "Mise \u{00e0} jour disponible :",
             (Self::Fr, "You are up to date") => "Vous \u{00ea}tes \u{00e0} jour",
             (Self::Fr, "Update check failed") => "\u{00c9}chec de la v\u{00e9}rification",

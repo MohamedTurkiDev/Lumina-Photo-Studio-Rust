@@ -134,6 +134,9 @@ pub struct LuminaApp {
     update_status: String,
     update_url: Option<String>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<lumina_core::ReleaseCheck, String>>>,
+    update_latest_ver: Option<String>,
+    update_banner_dismissed: bool,
+    update_silent_check: bool,
     thumb_size: f32,
     shortcuts_open: bool,
     new_album_name: String,
@@ -209,7 +212,23 @@ impl LuminaApp {
             lang,
             update_status: String::new(),
             update_url: None,
-            update_rx: None,
+            update_rx: {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx_u = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    let r = lumina_core::check_github_release(
+                        "MohamedTurkiDev/Lumina-Photo-Studio-Rust",
+                        env!("CARGO_PKG_VERSION"),
+                    )
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send(r);
+                    ctx_u.request_repaint();
+                });
+                Some(rx)
+            },
+            update_latest_ver: None,
+            update_banner_dismissed: false,
+            update_silent_check: true,
             thumb_size,
             shortcuts_open: false,
             new_album_name: String::new(),
@@ -677,6 +696,59 @@ impl eframe::App for LuminaApp {
         if self.theme_sync_frames < 3 {
             apply_palette(ctx, pal);
             self.theme_sync_frames += 1;
+        }
+
+        if let Some(res) = self.update_rx.as_ref().map(|rx| rx.try_recv()) {
+            match res {
+                Ok(Ok(info)) => {
+                    if info.has_update {
+                        self.update_status = format!("{} v{}", self.lang.t("Update available:"), info.latest_version);
+                        self.update_url = Some(info.download_url.unwrap_or(info.release_url));
+                        self.update_latest_ver = Some(info.latest_version);
+                        self.update_banner_dismissed = false;
+                    } else if !self.update_silent_check {
+                        self.update_status = format!("{} (v{})", self.lang.t("You are up to date"), info.current_version);
+                        self.update_url = None;
+                        self.update_latest_ver = None;
+                    }
+                    self.update_rx = None;
+                    self.update_silent_check = false;
+                }
+                Ok(Err(e)) => {
+                    if !self.update_silent_check {
+                        self.update_status = format!("{}: {e}", self.lang.t("Update check failed"));
+                    }
+                    self.update_rx = None;
+                    self.update_silent_check = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                    self.update_silent_check = false;
+                }
+            }
+        }
+
+        if !self.update_banner_dismissed {
+            if let (Some(url), Some(ver)) = (self.update_url.clone(), self.update_latest_ver.clone()) {
+                egui::TopBottomPanel::top("lumina_update_banner")
+                    .frame(egui::Frame::none().fill(pal.accent).inner_margin(egui::Margin::symmetric(14.0, 6.0)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{} v{}", self.lang.t("Update available:"), ver)).strong().color(Color32::WHITE));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(egui::RichText::new("X").strong()).clicked() {
+                                    self.update_banner_dismissed = true;
+                                }
+                                if ui.button(egui::RichText::new(self.lang.t("Download Update")).strong()).clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                                }
+                            });
+                        });
+                    });
+            }
         }
 
         if self.editor.open {
@@ -1500,7 +1572,7 @@ impl eframe::App for LuminaApp {
                                         let checking = self.update_rx.is_some();
                                         let lbl = self.lang.t(if checking { "Checking..." } else { "Check for Updates" });
                                         if ui.add_enabled(!checking, egui::Button::new(lbl)).clicked() {
-                                            self.update_status = self.lang.t("Checking...").into();
+                                            self.update_status = self.lang.t("Checking...").into(); self.update_silent_check = false; self.update_banner_dismissed = false;
                                             self.update_url = None;
                                             let (tx, rx) = std::sync::mpsc::channel();
                                             self.update_rx = Some(rx);

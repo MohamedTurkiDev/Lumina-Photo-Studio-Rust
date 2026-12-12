@@ -1,5 +1,5 @@
 #define MyAppName "Lumina Photo Studio (Rust)"
-#define MyAppVersion "1.8.0"
+#define MyAppVersion "1.8.1"
 #define MyAppPublisher "Mohamed Turki"
 #define MyAppURL "https://github.com/MohamedTurkiDev/Lumina-Photo-Studio-Rust"
 #define MyAppExeName "Lumina_Photo_Studio.exe"
