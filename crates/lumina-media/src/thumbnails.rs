@@ -1,6 +1,7 @@
-use crate::error::MediaResult;
-use image::{imageops::FilterType, DynamicImage};
-use std::fs;
+﻿use crate::error::MediaResult;
+use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -38,7 +39,11 @@ impl ThumbnailEngine {
             fs::create_dir_all(parent)?;
         }
         let thumb = img.resize(self.max_dim, self.max_dim, FilterType::Triangle);
-        thumb.to_rgb8().save(&dest)?;
+        let rgb = thumb.to_rgb8();
+        let file = File::create(&dest)?;
+        let mut writer = BufWriter::new(file);
+        let mut encoder = JpegEncoder::new_with_quality(&mut writer, 82);
+        encoder.encode_image(&rgb)?;
         Ok(rel)
     }
 }
