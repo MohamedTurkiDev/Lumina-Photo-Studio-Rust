@@ -141,6 +141,10 @@ pub struct LuminaApp {
     shortcuts_open: bool,
     new_album_name: String,
     rename_person_draft: String,
+    active_event: Option<EventRecord>,
+    rename_event_draft: String,
+    confirm_empty_trash: bool,
+    person_fallback_thumbs: std::collections::HashMap<i64, PathBuf>,
     toast: Option<(String, std::time::Instant)>,
     active_task: Option<ActiveTask>,
     viewer: ViewerState,
@@ -233,6 +237,10 @@ impl LuminaApp {
             shortcuts_open: false,
             new_album_name: String::new(),
             rename_person_draft: String::new(),
+            active_event: None,
+            rename_event_draft: String::new(),
+            confirm_empty_trash: false,
+            person_fallback_thumbs: std::collections::HashMap::new(),
             toast: None,
             active_task: None,
             viewer: ViewerState::new(interval),
@@ -433,6 +441,7 @@ impl LuminaApp {
                 self.items = self.media_repo.list_scope(LibraryScope::Trash, &sort).unwrap_or_default();
             }
             NavSection::Albums => {
+                self.albums = self.media_repo.list_albums().unwrap_or_default();
                 if let Some(alb) = &self.active_album {
                     self.items = self.media_repo.list_scope(LibraryScope::Album(alb.id), &sort).unwrap_or_default();
                 } else {
@@ -441,6 +450,17 @@ impl LuminaApp {
             }
             NavSection::People => {
                 self.people = self.people_repo.list_people(Some("person")).unwrap_or_default();
+                self.person_fallback_thumbs.clear();
+                for p in &self.people {
+                    let has_crop = p.cover_crop_relpath.as_deref().map(|r| self.cfg.face_cache_dir.join(r).exists()).unwrap_or(false);
+                    if !has_crop {
+                        if let Ok(pm) = self.people_repo.list_media_for_person(p.id) {
+                            if let Some(first) = pm.first() {
+                                self.person_fallback_thumbs.insert(p.id, self.thumb_path_for(first));
+                            }
+                        }
+                    }
+                }
                 if let Some(p) = &self.active_person {
                     self.items = self.people_repo.list_media_for_person(p.id).unwrap_or_default();
                 } else {
@@ -452,15 +472,38 @@ impl LuminaApp {
                 self.items = self.search_repo.list_documents(cat).unwrap_or_default();
             }
             NavSection::Places => {
-                self.places = self.search_repo.list_place_clusters(25.0).unwrap_or_default();
+                self.places = self.search_repo.list_place_clusters(0.15).unwrap_or_default();
                 self.items = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
             }
             NavSection::Events => {
                 self.events = self.events_repo.list_events().unwrap_or_default();
+                let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
+                if let Some(ev) = &self.active_event {
+                    let s = ev.start_date.clone();
+                    let e = ev.end_date.clone();
+                    self.items = all.into_iter().filter(|m| {
+                        let d = m.date_taken.get(0..10).unwrap_or("");
+                        !d.is_empty() && d >= s.as_str() && d <= e.as_str()
+                    }).collect();
+                } else {
+                    self.items = all;
+                }
             }
             NavSection::Memories => {
                 let all = self.media_repo.list_scope(LibraryScope::Photos, &sort).unwrap_or_default();
-                self.memories = generate_memories(&all);
+                let mut mems = generate_memories(&all);
+                let mut used_covers: HashSet<i64> = HashSet::new();
+                for m in &mut mems {
+                    if let Some(cid) = m.cover_media_id {
+                        if !used_covers.insert(cid) {
+                            if let Some(&alt) = m.media_ids.iter().find(|id| !used_covers.contains(id)) {
+                                m.cover_media_id = Some(alt);
+                                used_covers.insert(alt);
+                            }
+                        }
+                    }
+                }
+                self.memories = mems;
                 self.items = all;
             }
             NavSection::Creations => {
@@ -1164,7 +1207,7 @@ impl eframe::App for LuminaApp {
                             ui.horizontal(|ui| {
                                 let resp = ui.add(
                                     egui::TextEdit::singleline(&mut self.search_query)
-                                        .hint_text("Search photos, colors (red), objects (flower), people, years (2026)...")
+                                        .hint_text("Search by filename, person name, location, camera, or year (2026)...")
                                         .desired_width(420.0),
                                 );
                                 if resp.changed() {
@@ -1191,6 +1234,21 @@ impl eframe::App for LuminaApp {
                                     }
                                 }
                             });
+                            let named_people: Vec<String> = self.people.iter().filter_map(|p| p.name.clone()).filter(|n| !n.trim().is_empty()).take(5).collect();
+                            let mut locs: Vec<String> = self.places.iter().map(|c| c.label.clone()).filter(|l| !l.trim().is_empty()).collect();
+                            locs.sort(); locs.dedup(); locs.truncate(4);
+                            if !named_people.is_empty() || !locs.is_empty() {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(egui::RichText::new("Quick:").small().color(pal.text_tertiary));
+                                    for term in named_people.into_iter().chain(locs.into_iter()) {
+                                        if chip_button(ui, &term, self.search_query.eq_ignore_ascii_case(&term), pal) {
+                                            self.search_query = term;
+                                            self.run_search();
+                                        }
+                                    }
+                                });
+                            }
                         });
                         ui.add_space(10.0);
                         self.draw_virtual_photo_grid(ui, ctx, pal);
@@ -1315,9 +1373,8 @@ impl eframe::App for LuminaApp {
                                             ui.painter().circle_filled(rect.center(), sz * 0.5, pal.surface_alt);
 
                                             let mut drew_crop = false;
-                                            if let Some(rel) = &p.cover_crop_relpath {
-                                                let cp = self.cfg.face_cache_dir.join(rel);
-                                                let key = -(1_000_000 + p.id);
+                                            let crop_opt = p.cover_crop_relpath.as_deref().map(|r| self.cfg.face_cache_dir.join(r)).filter(|f| f.exists()).or_else(|| self.person_fallback_thumbs.get(&p.id).cloned()); if let Some(cp) = crop_opt {
+                                                                                                let key = -(1_000_000 + p.id);
                                                 if let Some(tex) = self.loader.get_or_request_sized(key, cp, 220) {
                                                     let uv = cover_uv(tex.size_vec2(), rect.size(), 0.35);
                                                     egui::Image::new((tex.id(), rect.size()))
@@ -1366,9 +1423,8 @@ impl eframe::App for LuminaApp {
                             ui.horizontal(|ui| {
                                 let (av_rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
                                 ui.painter().circle_filled(av_rect.center(), 19.0, pal.surface_alt);
-                                if let Some(rel) = &p.cover_crop_relpath {
-                                    let cp = self.cfg.face_cache_dir.join(rel);
-                                    let key = -(1_000_000 + p.id);
+                                let crop_opt = p.cover_crop_relpath.as_deref().map(|r| self.cfg.face_cache_dir.join(r)).filter(|f| f.exists()).or_else(|| self.person_fallback_thumbs.get(&p.id).cloned()); if let Some(cp) = crop_opt {
+                                                                        let key = -(1_000_000 + p.id);
                                     if let Some(tex) = self.loader.get_or_request_sized(key, cp, 220) {
                                         let uv = cover_uv(tex.size_vec2(), av_rect.size(), 0.35);
                                         egui::Image::new((tex.id(), av_rect.size())).uv(uv).rounding(Rounding::same(19.0)).paint_at(ui, av_rect);
@@ -1380,12 +1436,53 @@ impl eframe::App for LuminaApp {
                                         .desired_width(220.0),
                                 );
                                 if primary_button(ui, self.lang.t("Save Name"), pal).clicked() && !self.rename_person_draft.trim().is_empty() {
-                                    let _ = self.people_repo.rename_person(p.id, &self.rename_person_draft);
-                                    let mut updated = p;
-                                    updated.name = Some(self.rename_person_draft.trim().to_string());
-                                    self.active_person = Some(updated);
-                                    self.notify("Person renamed");
+                                    let clean = self.rename_person_draft.trim().to_string();
+                                    let existing = self.people.iter().find(|o| o.id != p.id && o.name.as_deref().map(|n| n.eq_ignore_ascii_case(&clean)).unwrap_or(false)).cloned();
+                                    if let Some(target) = existing {
+                                        if self.people_repo.merge_people(p.id, target.id).is_ok() {
+                                            self.active_person = Some(target);
+                                            self.notify(format!("Merged into {clean}!"));
+                                            self.reload_current_section();
+                                        }
+                                    } else {
+                                        let _ = self.people_repo.rename_person(p.id, &clean);
+                                        let mut updated = p.clone();
+                                        updated.name = Some(clean);
+                                        self.active_person = Some(updated);
+                                        self.notify("Person renamed");
+                                        self.reload_current_section();
+                                    }
                                 }
+                                ui.add_space(6.0);
+                                let mut merge_target: Option<(i64, String)> = None;
+                                egui::ComboBox::from_id_salt(("merge_person_cb", p.id))
+                                    .selected_text("Merge into...")
+                                    .width(150.0)
+                                    .show_ui(ui, |ui| {
+                                        for other in &self.people {
+                                            if other.id == p.id { continue; }
+                                            let lbl = other.display_name();
+                                            if ui.selectable_label(false, &lbl).clicked() {
+                                                merge_target = Some((other.id, other.display_name()));
+                                            }
+                                        }
+                                    });
+                                if let Some((tid, tname)) = merge_target {
+                                    if self.people_repo.merge_people(p.id, tid).is_ok() {
+                                        self.active_person = self.people.iter().find(|o| o.id == tid).cloned();
+                                        self.notify(format!("Merged into {tname}"));
+                                        self.reload_current_section();
+                                    }
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button(egui::RichText::new("Delete Face").color(Color32::from_rgb(248, 113, 113))).clicked() {
+                                        if self.people_repo.delete_person(p.id).is_ok() {
+                                            self.active_person = None;
+                                            self.notify("Removed person cluster");
+                                            self.reload_current_section();
+                                        }
+                                    }
+                                });
                             });
                             ui.add_space(8.0);
                         }
@@ -1393,38 +1490,109 @@ impl eframe::App for LuminaApp {
                     }
 
                     NavSection::Events => {
-                        if primary_button(ui, self.lang.t("Detect Events from Library"), pal).clicked() {
-                            let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
-                            let found = detect_and_save_events(&all, &self.events_repo);
-                            self.notify(format!("Detected {} event cluster(s)", found.len()));
-                            self.reload_current_section();
-                        }
-                        ui.add_space(12.0);
-                        let mut confirm_id = None;
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            if self.events.is_empty() {
-                                ui.label(egui::RichText::new("No events yet. Click 'Detect Events from Library' to group photos by date.").color(pal.text_secondary));
-                            }
-                            for ev in &self.events {
-                                apple_card(pal).show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.strong(&ev.name);
-                                            ui.label(egui::RichText::new(format!("{} to {}  ·  {}", ev.start_date, ev.end_date, ev.status)).small().color(pal.text_secondary));
-                                        });
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ev.status == "suggested" && primary_button(ui, self.lang.t("Confirm"), pal).clicked() {
-                                                confirm_id = Some(ev.id);
-                                            }
-                                        });
+                        if let Some(ev) = self.active_event.clone() {
+                            apple_card(pal).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("< Back to Events").clicked() {
+                                        self.active_event = None;
+                                        self.reload_current_section();
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.rename_event_draft).hint_text("Give this event a title...").desired_width(260.0));
+                                    if primary_button(ui, "Save Title", pal).clicked() && !self.rename_event_draft.trim().is_empty() {
+                                        let title = self.rename_event_draft.trim().to_string();
+                                        let _ = self.events_repo.rename_event(ev.id, &title);
+                                        let mut updated = ev.clone();
+                                        updated.name = title;
+                                        updated.status = "confirmed".into();
+                                        self.active_event = Some(updated);
+                                        self.notify("Event saved");
+                                        self.reload_current_section();
+                                    }
+                                    let range = if ev.start_date == ev.end_date { ev.start_date.clone() } else { format!("{} \u{2192} {}", ev.start_date, ev.end_date) };
+                                    ui.label(egui::RichText::new(format!("{} \u{00b7} {} items", range, self.items.len())).small().color(pal.text_secondary));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.button(egui::RichText::new("Delete Event").color(Color32::from_rgb(248, 113, 113))).clicked() {
+                                            let _ = self.events_repo.delete_event(ev.id);
+                                            self.active_event = None;
+                                            self.notify("Event deleted");
+                                            self.reload_current_section();
+                                        }
                                     });
                                 });
-                                ui.add_space(8.0);
+                            });
+                            ui.add_space(10.0);
+                            self.draw_virtual_photo_grid(ui, ctx, pal);
+                        } else {
+                            if primary_button(ui, self.lang.t("Detect Events from Library"), pal).clicked() {
+                                let all = self.media_repo.list_scope(LibraryScope::Photos, "newest").unwrap_or_default();
+                                let found = detect_and_save_events(&all, &self.events_repo);
+                                self.notify(format!("Detected {} event cluster(s)", found.len()));
+                                self.reload_current_section();
                             }
-                        });
-                        if let Some(id) = confirm_id {
-                            let _ = self.events_repo.confirm_event(id);
-                            self.reload_current_section();
+                            ui.add_space(12.0);
+                            let mut open_ev: Option<EventRecord> = None;
+                            let mut delete_ev_id: Option<i64> = None;
+                            let events_list = self.events.clone();
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                if events_list.is_empty() {
+                                    ui.label(egui::RichText::new("No events yet. Click 'Detect Events from Library' to group photos & videos by date.").color(pal.text_secondary));
+                                }
+                                for ev in &events_list {
+                                    let mut match_count: usize = 0;
+                                    let mut preview_thumbs: Vec<(i64, PathBuf)> = Vec::new();
+                                    for m in &self.items {
+                                        let d = m.date_taken.get(0..10).unwrap_or("");
+                                        if !d.is_empty() && d >= ev.start_date.as_str() && d <= ev.end_date.as_str() {
+                                            match_count += 1;
+                                            if preview_thumbs.len() < 4 {
+                                                preview_thumbs.push((m.id, self.thumb_path_for(m)));
+                                            }
+                                        }
+                                    }
+                                    apple_card(pal).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            // Up to 4 preview thumbnails (photos & videos)
+                                            for (mid, tp) in &preview_thumbs {
+                                                let (tr_rect, tr_resp) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::click());
+                                                ui.painter().rect_filled(tr_rect, Rounding::same(8.0), pal.surface_alt);
+                                                if let Some(tex) = self.loader.get_or_request_thumb(*mid, tp.clone()) {
+                                                    let uv = cover_uv(tex.size_vec2(), tr_rect.size(), 0.35);
+                                                    egui::Image::new((tex.id(), tr_rect.size())).uv(uv).rounding(Rounding::same(8.0)).paint_at(ui, tr_rect);
+                                                }
+                                                if tr_resp.clicked() {
+                                                    open_ev = Some(ev.clone());
+                                                }
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.vertical(|ui| {
+                                                ui.label(egui::RichText::new(&ev.name).size(15.0).strong());
+                                                let range = if ev.start_date == ev.end_date { ev.start_date.clone() } else { format!("{} \u{2192} {}", ev.start_date, ev.end_date) };
+                                                let badge = if ev.status == "confirmed" { "Saved Event" } else { "Suggested" };
+                                                ui.label(egui::RichText::new(format!("{}  \u{00b7}  {} items  \u{00b7}  {}", range, match_count, badge)).small().color(pal.text_secondary));
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui.button("X").on_hover_text("Delete event").clicked() {
+                                                    delete_ev_id = Some(ev.id);
+                                                }
+                                                if primary_button(ui, "Open & Name", pal).clicked() {
+                                                    open_ev = Some(ev.clone());
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                            });
+                            if let Some(ev) = open_ev {
+                                self.rename_event_draft = ev.name.clone();
+                                self.active_event = Some(ev);
+                                self.reload_current_section();
+                            }
+                            if let Some(id) = delete_ev_id {
+                                let _ = self.events_repo.delete_event(id);
+                                self.reload_current_section();
+                            }
                         }
                     }
 
@@ -1677,9 +1845,11 @@ impl eframe::App for LuminaApp {
                                         self.notify("Settings saved to config.json");
                                     }
                                     if ui.button(self.lang.t("Create Verified Backup Now")).clicked() {
-                                        let bdir = PathBuf::from(&self.cfg.config.backup_dir);
-                                        match create_verified_backup(&self.cfg, &bdir, true) {
-                                            Ok(s) => self.notify(format!("Verified backup ({} files, {})", s.file_count, format_bytes(s.total_bytes))),
+                                        let base = PathBuf::from(&self.cfg.config.backup_dir);
+                                        let target = base.join("Lumina_Backups").join(format!("Backup_{}", Self::backup_timestamp_str()));
+                                        let _ = std::fs::create_dir_all(&target);
+                                        match create_verified_backup(&self.cfg, &target, true) {
+                                            Ok(s) => self.notify(format!("Backup saved in {} ({} files, {})", target.display(), s.file_count, format_bytes(s.total_bytes))),
                                             Err(e) => self.notify(format!("Backup error: {e}")),
                                         }
                                     }
@@ -1689,6 +1859,48 @@ impl eframe::App for LuminaApp {
                                 });
                             });
                         });
+                    }
+
+                    NavSection::Trash => {
+                        if !self.items.is_empty() {
+                            apple_card(pal).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("{} item(s) in Trash", self.items.len())).strong());
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if self.confirm_empty_trash {
+                                            if ui.button("Cancel").clicked() { self.confirm_empty_trash = false; }
+                                            if ui.button(egui::RichText::new("Confirm Permanent Delete").strong().color(Color32::from_rgb(248, 113, 113))).clicked() {
+                                                let all_ids: Vec<i64> = self.items.iter().map(|m| m.id).collect();
+                                                let _ = self.media_repo.permanently_delete(&all_ids);
+                                                self.confirm_empty_trash = false;
+                                                self.selected_ids.clear();
+                                                self.notify("Trash emptied");
+                                                self.reload_current_section();
+                                            }
+                                        } else {
+                                            if ui.button(egui::RichText::new("Empty Trash").color(Color32::from_rgb(248, 113, 113))).clicked() {
+                                                self.confirm_empty_trash = true;
+                                            }
+                                            if ui.button("Restore All").clicked() {
+                                                let all_ids: Vec<i64> = self.items.iter().map(|m| m.id).collect();
+                                                let _ = self.media_repo.restore_from_trash(&all_ids);
+                                                self.notify("Restored all items from Trash");
+                                                self.reload_current_section();
+                                            }
+                                            if ui.button("Select All").clicked() {
+                                                self.selected_ids = self.items.iter().map(|m| m.id).collect();
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
+                        self.draw_virtual_photo_grid(ui, ctx, pal);
+                    }
+
+                    NavSection::Photos | NavSection::Recent if self.active_place_label.is_none() => {
+                        self.draw_grouped_timeline_grid(ui, ctx, pal);
                     }
 
                     _ => self.draw_virtual_photo_grid(ui, ctx, pal),
@@ -2067,6 +2279,316 @@ impl LuminaApp {
                 Ok(_) => self.notify("Desktop wallpaper updated"),
                 Err(e) => self.notify(format!("Wallpaper error: {e}")),
             }
+        }
+    }
+}
+
+
+impl LuminaApp {
+    fn backup_timestamp_str() -> String {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let days = secs.div_euclid(86400);
+        let rem = secs.rem_euclid(86400);
+        let hh = rem / 3600;
+        let mm = (rem % 3600) / 60;
+        let ss = rem % 60;
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = (z - era * 146097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = if m <= 2 { y + 1 } else { y };
+        format!("{year:04}-{m:02}-{d:02}_{hh:02}-{mm:02}-{ss:02}")
+    }
+
+    fn format_timeline_group_label(raw_key: &str, granularity: &str) -> String {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const MONTHS_FULL: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        if raw_key == "Unknown Date" {
+            return raw_key.to_string();
+        }
+        match granularity {
+            "year" => raw_key.to_string(),
+            "month" => {
+                let mut parts = raw_key.split('-');
+                if let (Some(y), Some(m)) = (parts.next(), parts.next()) {
+                    if let Ok(mi) = m.parse::<usize>() {
+                        if (1..=12).contains(&mi) {
+                            return format!("{} {y}", MONTHS_FULL[mi - 1]);
+                        }
+                    }
+                }
+                raw_key.to_string()
+            }
+            _ => {
+                let mut parts = raw_key.split('-');
+                if let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) {
+                    if let (Ok(mi), Ok(di)) = (m.parse::<usize>(), d.parse::<u32>()) {
+                        if (1..=12).contains(&mi) {
+                            return format!("{di} {} {y}", MONTHS[mi - 1]);
+                        }
+                    }
+                }
+                raw_key.to_string()
+            }
+        }
+    }
+
+    fn draw_grouped_timeline_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: crate::tokens::Palette) {
+        if self.items.is_empty() {
+            self.draw_virtual_photo_grid(ui, ctx, pal);
+            return;
+        }
+
+        let avail_w = ui.available_width().max(240.0);
+        let cols = (((avail_w + GRID_GAP) / (self.thumb_size + GRID_GAP)).floor() as usize).max(1);
+        let tile = ((avail_w - GRID_GAP * (cols.saturating_sub(1) as f32)) / cols as f32).floor().max(80.0);
+        let row_h = tile + GRID_GAP;
+        let header_h = 34.0_f32;
+        let sec_gap = 10.0_f32;
+
+        let key_len = match self.granularity.as_str() {
+            "year" => 4,
+            "month" => 7,
+            _ => 10,
+        };
+
+        // Partition self.items into contiguous date sections (preserving sort order)
+        let mut sections: Vec<(String, Vec<usize>)> = Vec::new();
+        for (idx, item) in self.items.iter().enumerate() {
+            let k = if item.date_taken.len() >= key_len {
+                &item.date_taken[..key_len]
+            } else {
+                "Unknown Date"
+            };
+            if let Some(last) = sections.last_mut() {
+                if last.0 == k {
+                    last.1.push(idx);
+                    continue;
+                }
+            }
+            sections.push((k.to_string(), vec![idx]));
+        }
+
+        // Keyboard arrow navigation across the timeline
+        let mut open_idx: Option<usize> = None;
+        let mut kb_moved_idx: Option<usize> = None;
+        if !self.items.is_empty() && !ctx.wants_keyboard_input() && !self.viewer.open && !self.editor.open {
+            let (k_left, k_right, k_up, k_down, k_enter, k_shift) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::ArrowLeft),
+                    i.key_pressed(Key::ArrowRight),
+                    i.key_pressed(Key::ArrowUp),
+                    i.key_pressed(Key::ArrowDown),
+                    i.key_pressed(Key::Enter),
+                    i.modifiers.shift,
+                )
+            });
+            let cur = self.last_clicked_row.filter(|&r| r < self.items.len());
+            if k_enter {
+                if let Some(c) = cur { open_idx = Some(c); }
+            } else if k_left || k_right || k_up || k_down {
+                let next_idx = match cur {
+                    None => 0,
+                    Some(c) => {
+                        if k_left { c.saturating_sub(1) }
+                        else if k_right { (c + 1).min(self.items.len() - 1) }
+                        else if k_up { c.saturating_sub(cols) }
+                        else { (c + cols).min(self.items.len() - 1) }
+                    }
+                };
+                if !k_shift { self.selected_ids.clear(); }
+                if let Some(m) = self.items.get(next_idx) { self.selected_ids.insert(m.id); }
+                self.last_clicked_row = Some(next_idx);
+                kb_moved_idx = Some(next_idx);
+            }
+        }
+
+        let mut ctx_trash: Option<Vec<i64>> = None;
+        let mut ctx_fav: Option<(Vec<i64>, bool)> = None;
+        let mut ctx_reveal: Option<String> = None;
+        let mut ctx_compare = false;
+
+        let grid_bounds = ui.available_rect_before_wrap();
+        let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let primary_pressed = ctx.input(|i| i.pointer.primary_pressed());
+        let primary_released = ctx.input(|i| i.pointer.primary_released());
+        let ctrl_held = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        let shift_held = ctx.input(|i| i.modifiers.shift);
+
+        if primary_pressed {
+            if let Some(pos) = pointer_pos {
+                if grid_bounds.contains(pos) {
+                    self.marquee_anchor = Some(pos);
+                    self.marquee_dragged = false;
+                    self.marquee_base_selection = if ctrl_held || shift_held { self.selected_ids.clone() } else { HashSet::new() };
+                }
+            }
+        }
+        let mut marquee_rect: Option<Rect> = None;
+        if primary_down {
+            if let (Some(anchor), Some(pos)) = (self.marquee_anchor, pointer_pos) {
+                if anchor.distance(pos) > 8.0 {
+                    self.marquee_dragged = true;
+                    marquee_rect = Some(Rect::from_two_pos(anchor, pos));
+                    self.selected_ids = self.marquee_base_selection.clone();
+                }
+            }
+        }
+
+        let mut section_y = 0.0_f32;
+        let gran = self.granularity.clone();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .drag_to_scroll(false)
+            .show_viewport(ui, |ui, viewport| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for (raw_key, indices) in &sections {
+                    let n_rows = (indices.len() + cols - 1) / cols;
+                    let sec_h = header_h + (n_rows as f32 * row_h) + sec_gap;
+                    let sec_top = section_y;
+                    let sec_bot = section_y + sec_h;
+                    section_y = sec_bot;
+
+                    // Skip completely off-screen sections in O(1)
+                    if sec_bot < viewport.min.y - row_h || sec_top > viewport.max.y + row_h {
+                        ui.allocate_space(Vec2::new(avail_w, sec_h));
+                        continue;
+                    }
+
+                    // Date section header
+                    let (hrect, _) = ui.allocate_exact_size(Vec2::new(avail_w, header_h), Sense::hover());
+                    let nice_title = Self::format_timeline_group_label(raw_key, &gran);
+                    ui.painter().text(
+                        Pos2::new(hrect.left() + 2.0, hrect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &nice_title,
+                        egui::FontId::proportional(15.5),
+                        pal.text,
+                    );
+                    ui.painter().text(
+                        Pos2::new(hrect.right() - 4.0, hrect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("{} {}", indices.len(), self.lang.t("items")),
+                        egui::FontId::proportional(12.0),
+                        pal.text_tertiary,
+                    );
+
+                    // Virtualized rows inside this section
+                    for r in 0..n_rows {
+                        let r_top = sec_top + header_h + r as f32 * row_h;
+                        let r_bot = r_top + row_h;
+                        if r_bot < viewport.min.y - row_h || r_top > viewport.max.y + row_h {
+                            ui.allocate_space(Vec2::new(avail_w, row_h));
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(GRID_GAP, 0.0);
+                            let start_k = r * cols;
+                            let end_k = (start_k + cols).min(indices.len());
+                            for &idx in &indices[start_k..end_k] {
+                                let item = &self.items[idx];
+                                let item_id = item.id;
+                                let is_fav = item.is_favorite;
+                                let is_vid = item.media_type == "video";
+                                let fpath = item.file_path.clone();
+                                let tpath = self.thumb_path_for(item);
+
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(tile), Sense::click());
+                                if kb_moved_idx == Some(idx) {
+                                    ui.scroll_to_rect(rect, None);
+                                }
+                                if let Some(mrect) = marquee_rect {
+                                    if mrect.intersects(rect) {
+                                        self.selected_ids.insert(item_id);
+                                    }
+                                }
+
+                                ui.painter().rect_filled(rect, Rounding::same(8.0), pal.surface_alt);
+                                if let Some(tex) = self.loader.get_or_request_thumb(item_id, tpath) {
+                                    let uv = cover_uv(tex.size_vec2(), rect.size(), 0.35);
+                                    egui::Image::new((tex.id(), rect.size())).uv(uv).rounding(Rounding::same(8.0)).paint_at(ui, rect);
+                                }
+                                if is_vid {
+                                    let badge = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.bottom() - 22.0), Vec2::new(42.0, 16.0));
+                                    ui.painter().rect_filled(badge, Rounding::same(4.0), Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+                                    ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, "VIDEO", egui::FontId::proportional(9.5), Color32::WHITE);
+                                }
+                                if is_fav {
+                                    ui.painter().circle_filled(Pos2::new(rect.right() - 12.0, rect.top() + 12.0), 6.0, Color32::from_rgb(244, 63, 94));
+                                }
+                                let is_sel = self.selected_ids.contains(&item_id);
+                                if is_sel {
+                                    ui.painter().rect_stroke(rect.shrink(1.5), Rounding::same(8.0), Stroke::new(3.0_f32, pal.accent));
+                                }
+
+                                if resp.double_clicked() {
+                                    open_idx = Some(idx);
+                                } else if resp.clicked() && !self.marquee_dragged {
+                                    if ctrl_held {
+                                        if is_sel { self.selected_ids.remove(&item_id); } else { self.selected_ids.insert(item_id); }
+                                    } else if shift_held {
+                                        if let Some(prev) = self.last_clicked_row {
+                                            let (lo, hi) = if prev <= idx { (prev, idx) } else { (idx, prev) };
+                                            for k in lo..=hi {
+                                                if let Some(m) = self.items.get(k) { self.selected_ids.insert(m.id); }
+                                            }
+                                        } else {
+                                            self.selected_ids.insert(item_id);
+                                        }
+                                    } else {
+                                        self.selected_ids.clear();
+                                        self.selected_ids.insert(item_id);
+                                    }
+                                    self.last_clicked_row = Some(idx);
+                                }
+
+                                resp.context_menu(|ui| {
+                                    let target_ids: Vec<i64> = if self.selected_ids.contains(&item_id) {
+                                        self.selected_ids.iter().copied().collect()
+                                    } else {
+                                        vec![item_id]
+                                    };
+                                    if ui.button("Open").clicked() { open_idx = Some(idx); ui.close_menu(); }
+                                    if ui.button(if is_fav { "Unfavorite" } else { "Favorite" }).clicked() { ctx_fav = Some((target_ids.clone(), !is_fav)); ui.close_menu(); }
+                                    if (2..=4).contains(&target_ids.len()) && ui.button("Compare Selected").clicked() { ctx_compare = true; ui.close_menu(); }
+                                    if ui.button("Reveal in Explorer").clicked() { ctx_reveal = Some(fpath.clone()); ui.close_menu(); }
+                                    ui.separator();
+                                    if ui.button("Move to Trash").clicked() { ctx_trash = Some(target_ids); ui.close_menu(); }
+                                });
+                            }
+                        });
+                        ui.add_space(GRID_GAP);
+                    }
+                    ui.add_space(sec_gap);
+                }
+            });
+
+        if let Some(mrect) = marquee_rect {
+            let painter = ui.painter();
+            painter.rect_filled(mrect, Rounding::same(2.0), Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 45));
+            painter.rect_stroke(mrect, Rounding::same(2.0), Stroke::new(1.5_f32, pal.accent));
+        }
+        if primary_released {
+            self.marquee_anchor = None;
+            self.marquee_dragged = false;
+        }
+
+        if let Some(idx) = open_idx { self.viewer.open_at(idx, false, ctx); }
+        if let Some((ids, fav)) = ctx_fav { self.toggle_fav_ids(ids, fav); }
+        if let Some(ids) = ctx_trash { self.trash_ids(ids); }
+        if let Some(p) = ctx_reveal { let _ = reveal_in_explorer(std::path::Path::new(&p)); }
+        if ctx_compare {
+            let chosen: Vec<MediaItem> = self.items.iter().filter(|m| self.selected_ids.contains(&m.id)).take(4).cloned().collect();
+            if chosen.len() >= 2 { self.compare.open_items(chosen, ctx); }
         }
     }
 }

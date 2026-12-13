@@ -270,7 +270,7 @@ impl DuplicatesCleanerState {
                                 });
                             ui.strong(&best.original_filename);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icons.icon_btn(ui, "trash", tr("Trash"), pal.danger).on_hover_text(tr("Keep Right, Trash Left")).clicked() {
+                                if icons.icon_btn(ui, "trash", tr("Trash"), pal.danger).on_hover_text(tr("Keep Right (Trash Left)")).clicked() {
                                     trash_left_promote_right = true;
                                 }
                                 ui.label(
@@ -369,7 +369,7 @@ impl DuplicatesCleanerState {
                         swipe_trash_right = true;
                     }
                     ui.add_space(10.0);
-                    if ui.button(tr("Keep Right, Trash Left")).clicked() {
+                    if ui.button(tr("Keep Right (Trash Left)")).clicked() {
                         trash_left_promote_right = true;
                     }
                     ui.add_space(10.0);

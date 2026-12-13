@@ -40,6 +40,21 @@ impl EventsAndMemoriesRepository {
         Ok(())
     }
 
+    pub fn rename_event(&self, event_id: i64, new_name: &str) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute(
+            "UPDATE events SET name = ?1, status = 'confirmed' WHERE id = ?2",
+            rusqlite::params![new_name.trim(), event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_event(&self, event_id: i64) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute("DELETE FROM events WHERE id = ?1", rusqlite::params![event_id])?;
+        Ok(())
+    }
+
     pub fn list_events(&self) -> DbResult<Vec<EventRecord>> {
         let conn = self.db.connect()?;
         let mut stmt = conn.prepare(

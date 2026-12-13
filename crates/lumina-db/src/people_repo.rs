@@ -86,6 +86,13 @@ impl PeopleRepository {
         Ok(())
     }
 
+    pub fn delete_person(&self, person_id: i64) -> DbResult<()> {
+        let conn = self.db.connect()?;
+        conn.execute("DELETE FROM faces WHERE person_id = ?1", rusqlite::params![person_id])?;
+        conn.execute("DELETE FROM people WHERE id = ?1", rusqlite::params![person_id])?;
+        Ok(())
+    }
+
     pub fn list_people(&self, entity_type: Option<&str>) -> DbResult<Vec<PersonRecord>> {
         let conn = self.db.connect()?;
         let base = "SELECT p.id, p.name, p.entity_type, p.species, p.cover_face_id, p.is_hidden_from_memories,

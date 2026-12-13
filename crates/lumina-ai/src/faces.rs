@@ -460,7 +460,7 @@ where
                         let img = apply_exif_orientation(small, item.orientation);
                         let iw = img.width();
                         let ih = img.height();
-                        if let Ok(faces) = detector.detect(&img, 0.82) {
+                        if let Ok(faces) = detector.detect(&img, 0.87) {
                             for (f_i, f) in faces.into_iter().enumerate() {
                                 let fw_px = f.w * iw as f32;
                                 let fh_px = f.h * ih as f32;

@@ -45,6 +45,14 @@ struct VisualPin {
     cover_id: i64,
 }
 
+struct CityGroup {
+    label: String,
+    lat_sum: f64,
+    lon_sum: f64,
+    count_pts: usize,
+    media_ids: Vec<i64>,
+}
+
 fn cover_uv(tex_size: Vec2, target_size: Vec2) -> Rect {
     let tex_aspect = (tex_size.x / tex_size.y.max(1.0)).max(0.01);
     let dst_aspect = (target_size.x / target_size.y.max(1.0)).max(0.01);
@@ -102,12 +110,12 @@ impl PlacesMapState {
                         } else {
                             format!("/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{}/{}/{}", key.z, key.y, key.x)
                         };
-                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.7.4")
+                        let fetched = https_get_bytes("server.arcgisonline.com", &esri_path, "LuminaPhotoStudio/1.8.2")
                             .ok()
                             .filter(|b| b.len() > 200)
                             .or_else(|| {
                                 let osm_path = format!("/{}/{}/{}.png", key.z, key.x, key.y);
-                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.7.4")
+                                https_get_bytes("tile.openstreetmap.org", &osm_path, "LuminaPhotoStudio/1.8.2")
                                     .ok()
                                     .filter(|b| b.len() > 200)
                             });
@@ -246,10 +254,30 @@ impl PlacesMapState {
             self.fit_clusters(clusters);
         }
 
+        // Group fine-grained clusters by city label for a clean right-hand list
+        let mut city_map: HashMap<String, CityGroup> = HashMap::new();
+        for c in clusters {
+            let key = if c.label.trim().is_empty() { format!("{:.2}, {:.2}", c.lat, c.lon) } else { c.label.clone() };
+            let entry = city_map.entry(key.clone()).or_insert_with(|| CityGroup {
+                label: key,
+                lat_sum: 0.0,
+                lon_sum: 0.0,
+                count_pts: 0,
+                media_ids: Vec::new(),
+            });
+            let n = c.media_ids.len().max(1);
+            entry.lat_sum += c.lat * n as f64;
+            entry.lon_sum += c.lon * n as f64;
+            entry.count_pts += n;
+            entry.media_ids.extend_from_slice(&c.media_ids);
+        }
+        let mut city_groups: Vec<CityGroup> = city_map.into_values().collect();
+        city_groups.sort_by(|a, b| b.media_ids.len().cmp(&a.media_ids.len()));
+
         let mut selected: Option<(String, Vec<i64>)> = None;
 
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} {}", clusters.len(), tr("location cluster(s)  |  Drag to pan, scroll to zoom"))).color(pal.text_secondary));
+            ui.label(egui::RichText::new(format!("{} {}", city_groups.len(), tr("location cluster(s)  |  Drag or Arrows to pan, scroll to zoom"))).color(pal.text_secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(tr("Fit All")).clicked() {
                     self.fit_clusters(clusters);
@@ -274,7 +302,6 @@ impl PlacesMapState {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
-            // Left: Full-height interactive map
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(map_w, total_h), Sense::click_and_drag());
             let bg = if pal.dark { Color32::from_rgb(20, 25, 34) } else { Color32::from_rgb(218, 232, 242) };
             ui.painter().rect(rect, Rounding::same(14.0), bg, Stroke::new(1.0_f32, pal.separator));
@@ -346,6 +373,8 @@ impl PlacesMapState {
                 self.enqueue_tile(key);
             }
 
+            // Zoom-aware screen-space clustering: splits into street-level photo pins as you zoom in
+            let merge_px = if self.zoom >= 15 { 34.0 } else if self.zoom >= 12 { 44.0 } else { 54.0 };
             let mut pins: Vec<VisualPin> = Vec::new();
             let safe_bounds = rect.shrink2(Vec2::new(26.0, 34.0));
             for c in clusters {
@@ -355,7 +384,7 @@ impl PlacesMapState {
                     continue;
                 }
                 let cover = c.media_ids.first().copied().unwrap_or(0);
-                if let Some(existing) = pins.iter_mut().find(|p| p.pos.distance(pos) < 46.0) {
+                if let Some(existing) = pins.iter_mut().find(|p| p.pos.distance(pos) < merge_px) {
                     existing.media_ids.extend_from_slice(&c.media_ids);
                 } else {
                     pins.push(VisualPin {
@@ -394,14 +423,14 @@ impl PlacesMapState {
 
                 let count = pin.media_ids.len();
                 let badge_center = Pos2::new(draw_rect.right() - 2.0, draw_rect.top() + 2.0);
-                let badge_r = if count >= 100 { 12.5 } else { 10.5 };
+                let badge_r = if count >= 100 { 13.0 } else { 10.5 };
                 painter.circle_filled(badge_center, badge_r, badge_purple);
                 painter.circle_stroke(badge_center, badge_r, Stroke::new(1.5_f32, Color32::WHITE));
                 painter.text(
                     badge_center,
                     egui::Align2::CENTER_CENTER,
                     count.to_string(),
-                    egui::FontId::proportional(if count >= 100 { 9.5 } else { 11.0 }),
+                    egui::FontId::proportional(if count >= 1000 { 8.5 } else if count >= 100 { 9.5 } else { 11.0 }),
                     Color32::WHITE,
                 );
 
@@ -413,16 +442,18 @@ impl PlacesMapState {
 
             ui.add_space(gap);
 
-            // Right: Scrollable places & photos list
+            // Right: Clean city-grouped places list
             ui.allocate_ui_with_layout(Vec2::new(list_w, total_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                 ui.set_max_width(list_w);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    for c in clusters {
+                    for cg in &city_groups {
+                        let avg_lat = cg.lat_sum / cg.count_pts.max(1) as f64;
+                        let avg_lon = cg.lon_sum / cg.count_pts.max(1) as f64;
                         apple_card(pal).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (trect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
                                 ui.painter().rect_filled(trect, Rounding::same(8.0), pal.surface_alt);
-                                if let Some(&mid) = c.media_ids.first() {
+                                if let Some(&mid) = cg.media_ids.first() {
                                     if let Some((tid, tsize)) = get_thumb(mid) {
                                         let uv = cover_uv(tsize, trect.size());
                                         egui::Image::new((tid, trect.size()))
@@ -433,21 +464,21 @@ impl PlacesMapState {
                                 }
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
-                                    ui.strong(&c.label);
-                                    ui.label(egui::RichText::new(format!("{} {}", c.media_ids.len(), tr("items"))).small().color(pal.text_secondary));
-                                    ui.label(egui::RichText::new(format!("{:.3}, {:.3}", c.lat, c.lon)).small().color(pal.text_tertiary));
+                                    ui.strong(&cg.label);
+                                    ui.label(egui::RichText::new(format!("{} {}", cg.media_ids.len(), tr("items"))).small().color(pal.text_secondary));
+                                    ui.label(egui::RichText::new(format!("{:.3}, {:.3}", avg_lat, avg_lon)).small().color(pal.text_tertiary));
                                 });
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 if ui.button(tr("Center on Map")).clicked() {
-                                    self.center_lat = c.lat;
-                                    self.center_lon = c.lon;
+                                    self.center_lat = avg_lat;
+                                    self.center_lon = avg_lon;
                                     self.zoom = 13;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if primary_button(ui, tr("Open Photos"), pal).clicked() {
-                                        selected = Some((c.label.clone(), c.media_ids.clone()));
+                                        selected = Some((cg.label.clone(), cg.media_ids.clone()));
                                     }
                                 });
                             });
